@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFFont, StandardFonts } from 'pdf-lib';
 import { attachOverlayPackage, embedOverlays, readOverlayPackage, type OverlayObject } from '../src/pdf/overlays';
 import type { PageViewport } from 'pdfjs-dist';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -84,6 +84,32 @@ test('editable PDF package restores a clean base and objects across repeated sav
   assert.equal((await PDFDocument.load(resaved)).getPageCount(), 1);
 });
 
+const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAYAAACzzX7wAAAAI0lEQVR4AaTKMQ0AAAwCwQZXrX9FNQAOYOCT3w5/Szcm1AMBAAD//6pXaswAAAAGSURBVAMAo+gTKW0QhWMAAAAASUVORK5CYII=';
+
+test('late font failure retries from the original PDF and keeps the added text editable', async (t) => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage([300, 400]).drawText('Original', { x: 20, y: 350 });
+  const base = await pdf.save();
+  const viewport = { width: 300, height: 400, convertToPdfPoint: (x: number, y: number) => [x, 400 - y] } as PageViewport;
+  const object: OverlayObject = { id: 'label', kind: 'text', pageId: 'source-0', text: 'New text', bold: true,
+    fontChoice: 'helvetica', x: .1, y: .2, width: .4, height: .1, lineWidth: 2, color: '#172333' };
+  const embed = PDFFont.prototype.embed;
+  t.mock.method(PDFFont.prototype, 'embed', async function (this: PDFFont) {
+    if (this.name === StandardFonts.HelveticaBold) throw new Error('Cannot finalize this font');
+    return embed.call(this);
+  });
+  const result = await embedOverlays(base, [object], [{ pageId: object.pageId, index: 0, viewport }],
+    line => ({ ...line, kind: 'image', image: samplePng }));
+  const saved = await attachOverlayPackage(result, base, [object]);
+  assert.deepEqual((await readOverlayPackage(saved))?.objects, [object]);
+  const task = pdfjs.getDocument({ data: saved.slice() });
+  try {
+    const page = await (await task.promise).getPage(1);
+    assert.deepEqual((await page.getTextContent()).items.flatMap(i => 'str' in i ? [i.str] : []), ['Original']);
+    assert.equal((await page.getOperatorList()).fnArray.filter(op => op === pdfjs.OPS.paintImageXObject).length, 1);
+  } finally { await task.destroy(); }
+});
+
 test('images extending beyond the page retain their full geometry after saving and reopening', async () => {
   const pdf = await PDFDocument.create();
   pdf.addPage([300, 400]);
@@ -91,7 +117,7 @@ test('images extending beyond the page retain their full geometry after saving a
   const viewport = { width: 300, height: 400, convertToPdfPoint: (x: number, y: number) => [x, 400 - y] } as PageViewport;
   const image: OverlayObject = { id: 'bleed-image', pageId: 'source-0', kind: 'image', x: -.5, y: -.25,
     width: 2, height: 1.5, color: '#172333', lineWidth: 2,
-    image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAYAAACzzX7wAAAAI0lEQVR4AaTKMQ0AAAwCwQZXrX9FNQAOYOCT3w5/Szcm1AMBAAD//6pXaswAAAAGSURBVAMAo+gTKW0QhWMAAAAASUVORK5CYII=' };
+    image: samplePng };
   const bytes = await embedOverlays(base, [image], [{ pageId: 'source-0', index: 0, viewport }]);
   const reopened = await readOverlayPackage(await attachOverlayPackage(bytes, base, [image]));
   assert.deepEqual(reopened?.objects, [image]);

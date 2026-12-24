@@ -291,8 +291,11 @@ documentIpc.handle('pdf:replace-original-text', (event, bytes, pageIndex, object
 documentIpc.handle('pdf:move-original-text', (event, bytes, pageIndex, objectIndex, expectedText, dx, dy) => {
   requireApp(event); return moveOriginalText(bytes, pageIndex, objectIndex, expectedText, dx, dy);
 });
-documentIpc.handle('pdf:embed-shaped-text', (event, bytes, placements) => {
-  requireApp(event); return embedShapedOverlays(bytes, placements);
+documentIpc.handle('pdf:embed-shaped-text', async (event, bytes, placements) => {
+  requireApp(event);
+  const fallbackIndices = [];
+  const result = await embedShapedOverlays(bytes, placements, fallbackIndices);
+  return { bytes: result, fallbackIndices };
 });
   documentIpc.handle('pdf:prepare-compressed-save', (event, expectedPath) => { requireApp(event); return prepareCompressedSave(expectedPath); });
   documentIpc.handle('pdf:finish-compressed-save', (event, bytes, token, expectedPath, keepSource) => {

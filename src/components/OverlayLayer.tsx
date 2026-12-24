@@ -77,7 +77,7 @@ export default function OverlayLayer({ pageId, width, height, scale, tool, drawA
   const [editing, setEditing] = useState<TextEdit | null>(null);
   const editingRef = useRef<TextEdit | null>(null);
   const startEventRef = useRef<Event | null>(null);
-  const reportTextStyle = (object: OverlayObject) => onFontEditChange({ pageId, index: -1, overlayId: object.id,
+  const reportTextStyle = (object: OverlayObject) => onFontEditChange({ pageId, index: -1, overlayId: object.id, newText: editingRef.current?.isNew,
     fontName: 'Added text', choice: object.fontChoice || 'noto-sans', fontSize: textSize(object), color: object.color,
     appearance: { bold: object.bold, italic: object.italic, underline: object.underline, strikeThrough: object.strikeThrough, textAlign: object.textAlign, textSizing: object.textSizing, lineSpacing: object.lineSpacing, breakSpacing: object.breakSpacing, paragraphGap:object.paragraphGap } });
   const startText = (object: OverlayObject, isNew: boolean, caret?: {x:number; y:number}) => {

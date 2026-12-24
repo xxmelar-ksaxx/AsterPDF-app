@@ -223,7 +223,7 @@ export default function PdfPage({
     editingOriginalRef.current = next; setEditingOriginal(next);
   }, [colorCommand, pageId]);
   useLayoutEffect(() => {
-    if (!fontCommand || fontCommand.pageId !== pageId || editingOriginalRef.current?.index !== fontCommand.index) return;
+    if (!fontCommand || fontCommand.overlayId || fontCommand.pageId !== pageId || editingOriginalRef.current?.index !== fontCommand.index) return;
     const next = { ...editingOriginalRef.current, fontChoice: fontCommand.choice };
     editingOriginalRef.current = next; setEditingOriginal(next);
   }, [fontCommand, pageId]);

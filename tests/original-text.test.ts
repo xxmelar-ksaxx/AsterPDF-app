@@ -349,6 +349,26 @@ test('Arabic replacement keeps joining data, Unicode, neighbors, and repeated ed
   assert.ok((await extracted(final)).includes('Neighbor stays'));
 });
 
+test('a missing Naskh glyph only flags affected added lines and preserves original text', async () => {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([500, 700]);
+  const font = await pdf.embedFont(StandardFonts.TimesRoman);
+  page.drawText('Original label', { font, x: 50, y: 620, size: 18 });
+  const source = new Uint8Array(await pdf.save());
+  const lines = ['شركة ✓', 'الأعمال', 'رقم ١٢٣‑٤٥٦', 'شركة\tعامة', 'مرحبا'];
+  const placements = lines.map((text, index) => ({
+    pageIndex: 0, text, fontChoice: 'noto-naskh-arabic', size: 18,
+    matrix: [1, 0, 0, 1, 50, 540 - index * 40], color: [20, 30, 40],
+  }));
+  await assert.rejects(embedShapedOverlays(source, placements), /lacks a glyph/);
+  const fallback: number[] = [];
+  const updated = await embedShapedOverlays(source, placements, fallback);
+  assert.deepEqual(fallback, [0, 2, 3]);
+  const text = await extracted(updated);
+  for (const expected of ['Original label', lines[1], lines[4]]) assert.ok(text.includes(expected));
+  assert.equal(await extracted(source), 'Original label');
+});
+
 test('added Arabic text is embedded in PDF content and remains inspectable', async () => {
   const pdf = await PDFDocument.create();
   pdf.addPage([600, 800]);

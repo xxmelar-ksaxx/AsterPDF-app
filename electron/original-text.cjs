@@ -1,7 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { init } = require('@embedpdf/pdfium');
-const { createShapedText, addShapedText, readTextGroup, textGroupObjects, textAnchorMatrix } = require('./shaped-text.cjs');
+const { shapedGlyphs, createShapedText, addShapedText, readTextGroup, textGroupObjects, textAnchorMatrix } = require('./shaped-text.cjs');
 const fontkit = require('@pdf-lib/fontkit');
 const { findInstalledFont, getInstalledFont, covers } = require('./installed-fonts.cjs');
 
@@ -384,7 +384,7 @@ async function moveOriginalText(rawBytes, pageIndex, objectIndex, expectedText, 
   });
 }
 
-async function embedShapedOverlays(rawBytes, placements) {
+async function embedShapedOverlays(rawBytes, placements, fallbackIndices) {
   if (!Array.isArray(placements) || placements.length > 5000) throw new Error('Invalid shaped text objects.');
   if (!placements.length) return rawBytes;
   const pdfium = await engine();
@@ -393,13 +393,14 @@ async function embedShapedOverlays(rawBytes, placements) {
     const choice = item?.fontChoice || 'noto-naskh-arabic';
     if (typeof item?.text !== 'string' || item.text.length > 10000 || typeof choice !== 'string') throw new Error('Invalid shaped text object.');
     if (/^system:[a-f0-9]{24}$/.test(choice)) {
-      fonts.set(item, (await getInstalledFont(choice.slice(7), item.text)).bytes);
+      try { fonts.set(item, (await getInstalledFont(choice.slice(7), item.text)).bytes); }
+      catch (error) { if (!fallbackIndices) throw error; }
     } else if (choice === 'helvetica' || fontFiles[choice]) {
       fonts.set(item, await fallbackFont(choice === 'helvetica' ? 'noto-naskh-arabic' : choice));
     } else throw new Error('Choose an available text font.');
   }
   return withDocument(pdfium, rawBytes, (document) => {
-    for (const item of placements) {
+    for (const [index, item] of placements.entries()) {
       if (!Number.isInteger(item.pageIndex) || item.pageIndex < 0 || item.pageIndex >= pdfium.FPDF_GetPageCount(document) ||
         typeof item.text !== 'string' || !item.text || item.text.length > 10000 || /[\r\n]/.test(item.text) ||
         !Number.isFinite(item.size) || item.size < 4 || item.size > 500 ||
@@ -407,13 +408,25 @@ async function embedShapedOverlays(rawBytes, placements) {
         (item.opacity !== undefined && (!Number.isFinite(item.opacity) || item.opacity < 0 || item.opacity > 1)) ||
         !Array.isArray(item.color) || item.color.length !== 3 || !item.color.every((value) => Number.isInteger(value) && value >= 0 && value <= 255))
         throw new Error('Invalid shaped text object.');
+      // Recover only before touching the page. A partially written line must
+      // never be saved underneath the renderer's replacement.
+      const font = fonts.get(item);
+      if (!font) { fallbackIndices.push(index); continue; }
+      let layout;
+      try { layout = shapedGlyphs(font, item.text); }
+      catch (error) {
+        if (!fallbackIndices) throw error;
+        fallbackIndices.push(index);
+        continue;
+      }
       const page = pdfium.FPDF_LoadPage(document, item.pageIndex);
       if (!page) throw new Error('Could not load the page for Arabic text.');
       try {
-        addShapedText(pdfium, document, page, item.text, fonts.get(item), item.size, item.matrix, item.color, item.bold === true, item.opacity);
+        addShapedText(pdfium, document, page, item.text, font, item.size, item.matrix, item.color, item.bold === true, item.opacity, layout);
         if (!pdfium.FPDFPage_GenerateContent(page)) throw new Error('Could not save the Arabic page content.');
       } finally { pdfium.FPDF_ClosePage(page); }
     }
+    if (fallbackIndices?.length === placements.length) return rawBytes;
     const writer = pdfium.PDFiumExt_OpenFileWriter();
     if (!writer) throw new Error('Could not create a PDF output writer.');
     try {

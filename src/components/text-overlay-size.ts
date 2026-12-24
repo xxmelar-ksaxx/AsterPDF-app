@@ -37,13 +37,23 @@ export function textOverlaySize(object: OverlayObject, pageWidth: number, pageHe
   };
 }
 
-export async function prepareTextForExport(object: OverlayObject, fonts: InstalledFont[], pageWidth: number, pageHeight: number): Promise<OverlayObject[]> {
-  if (object.kind !== 'text') return [object];
+export function positionedTextLines(object: OverlayObject, fonts: InstalledFont[], pageWidth: number, pageHeight: number): OverlayObject[] {
   const style = resolveTextFont(object.fontChoice || 'helvetica', '', object.text || '', fonts, object);
-  const fontSpec = `${style.fontStyle} ${style.fontWeight} ${textSize(object)}px ${style.family}`;
-  await window.document.fonts.load(fontSpec);
   const { lines } = textOverlayLayout(object, pageWidth, fonts);
   const box = textOverlaySize(object, pageWidth, pageHeight, fonts);
+  return lines.flatMap((line): OverlayObject[] => {
+    const base = { ...object, ...box, y: object.y + line.offsetY / pageHeight };
+    if (line.runs) return line.runs.map((run) => ({ ...base, text: run.text, x: object.x + run.x / pageWidth,
+      width: run.width / pageWidth, textAdvance: run.width, textAlign: 'left' }));
+    return line.text ? [{ ...base, text: line.text, textAdvance: line.width,
+      textAlign: object.textAlign === 'justify' || object.textAlign === 'smart-justify' ? style.arabic ? 'right' : 'left' : object.textAlign }] : [];
+  });
+}
+
+export function prepareTextForExport(object: OverlayObject, fonts: InstalledFont[], pageWidth: number, pageHeight: number): OverlayObject[] {
+  if (object.kind !== 'text') return [object];
+  const style = resolveTextFont(object.fontChoice || 'helvetica', '', object.text || '', fonts, object);
+  const lines = positionedTextLines(object, fonts, pageWidth, pageHeight);
   let choice = object.fontChoice;
   const installed = fonts.find((font) => `system:${font.id}` === choice);
   let bold = object.bold, italic = object.italic;
@@ -55,11 +65,5 @@ export async function prepareTextForExport(object: OverlayObject, fonts: Install
     bold = style.fontWeight >= 600 && !/bold/i.test(selected.style);
     italic = style.fontStyle === 'italic' && !/italic|oblique/i.test(selected.style);
   }
-  return lines.flatMap((line): OverlayObject[] => {
-    const base = { ...object, ...box, y: object.y + line.offsetY / pageHeight, fontChoice: choice, bold, italic };
-    if (line.runs) return line.runs.map((run) => ({ ...base, text: run.text, x: object.x + run.x / pageWidth,
-      width: run.width / pageWidth, textAdvance: run.width, textAlign: 'left' }));
-    return line.text ? [{ ...base, text: line.text, textAdvance: line.width,
-      textAlign: object.textAlign === 'justify' || object.textAlign === 'smart-justify' ? style.arabic ? 'right' : 'left' : object.textAlign }] : [];
-  });
+  return lines.map(line => ({ ...line, fontChoice: choice, bold, italic }));
 }

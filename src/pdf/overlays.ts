@@ -101,12 +101,18 @@ const colorOf = (hex: string) => rgb(
   Number.parseInt(hex.slice(5, 7), 16) / 255
 );
 
-export async function embedOverlays(bytes: Uint8Array, objects: OverlayObject[], pages: OverlayPage[]): Promise<Uint8Array> {
+export function needsShaping(object: OverlayObject) {
+  return object.kind === 'text' && /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/u.test(object.text ?? '');
+}
+
+export async function embedOverlays(bytes: Uint8Array, objects: OverlayObject[], pages: OverlayPage[],
+  renderLine?: (line: OverlayObject, view: PageViewport) => OverlayObject, useAppearances = false): Promise<Uint8Array> {
   if (!objects.length) return bytes;
   const pdf = await PDFDocument.load(bytes);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const videoAssets = await writeVideoAssets(pdf, objects);
   const fontCache = new Map<string, typeof font>([['helvetica', font]]);
+  const coverage = new Map<typeof font, Set<number>>();
   const chooseFont = async (choice: OverlayObject['fontChoice'], appearance: TextAppearance = {}) => {
     if (!choice || choice === 'helvetica') {
       const name = appearance.bold ? appearance.italic ? StandardFonts.HelveticaBoldOblique : StandardFonts.HelveticaBold
@@ -119,13 +125,14 @@ export async function embedOverlays(bytes: Uint8Array, objects: OverlayObject[],
     if (cached) return cached;
     if (choice.startsWith('system:')) {
       pdf.registerFontkit(fontkit);
-      const bytes = await window.aster.readInstalledFont(choice.slice(7), objects.filter((object) => object.fontChoice === choice).map((object) => object.text || '').join(''));
+      const bytes = await window.aster.readInstalledFont(choice.slice(7), '');
       const embedded = await pdf.embedFont(bytes);
       fontCache.set(choice, embedded);
       return embedded;
     }
     const url = choice === 'noto-sans' ? new URL('../../assets/fonts/NotoSans.ttf', import.meta.url)
-      : choice === 'noto-serif' ? new URL('../../assets/fonts/NotoSerif.ttf', import.meta.url) : null;
+      : choice === 'noto-serif' ? new URL('../../assets/fonts/NotoSerif.ttf', import.meta.url)
+      : choice === 'noto-naskh-arabic' ? new URL('../../assets/fonts/NotoNaskhArabic.ttf', import.meta.url) : null;
     if (!url) throw new Error('Choose an available text font.');
     pdf.registerFontkit(fontkit);
     const response = await fetch(url);
@@ -153,6 +160,28 @@ export async function embedOverlays(bytes: Uint8Array, objects: OverlayObject[],
       page.drawLine({ start: { x: startX, y: startY }, end: { x: endX, y: endY }, thickness: width, color: strokeColor, opacity,
         lineCap: object.kind === 'pen' ? LineCapStyle.Round : LineCapStyle.Butt });
     };
+    const drawImage = async (item: OverlayObject) => {
+      const left = item.x, top = item.y, right = left + item.width, bottom = top + item.height;
+      const data = item.image ?? '';
+      const match = /^data:image\/png;base64,(.+)$/.exec(data);
+      if (!match) throw new Error('The inserted image is not a PNG.');
+      let image = imageCache.get(data);
+      if (!image) {
+        image = await pdf.embedPng(Uint8Array.from(atob(match[1]), (char) => char.charCodeAt(0)));
+        imageCache.set(data, image);
+      }
+      const [x, y] = at(left, bottom);
+      const [rightX, rightY] = at(right, bottom);
+      const [topX, topY] = at(left, top);
+      page.drawImage(image, { x, y, width: Math.hypot(rightX - x, rightY - y), height: Math.hypot(topX - x, topY - y),
+        rotate: degrees(Math.atan2(rightY - y, rightX - x) * 180 / Math.PI), opacity });
+      if (item.kind === 'video') {
+        const corners = [at(left, top), at(right, top), at(left, bottom), at(right, bottom)];
+        const rect = [Math.min(...corners.map(p => p[0])), Math.min(...corners.map(p => p[1])), Math.max(...corners.map(p => p[0])), Math.max(...corners.map(p => p[1]))];
+        addVideoAnnotation(pdf, target.index, item, videoAssets.get(item.videoId!)!,
+          rect, { image: image.ref, matrix: [rightX - x, rightY - y, topX - x, topY - y, x - rect[0], y - rect[1]] });
+      }
+    };
     const left = object.x;
     const top = object.y;
     const right = left + object.width;
@@ -173,11 +202,28 @@ export async function embedOverlays(bytes: Uint8Array, objects: OverlayObject[],
         opacity, borderOpacity: opacity,
       });
     } else if (object.kind === 'text' && object.text) {
-      if (/[\u0590-\u05ff]/u.test(object.text))
-        throw new Error('Hebrew text needs a shaped PDF font writer. The PDF was not changed.');
-      const shaped = /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff]/u.test(object.text) || object.fontChoice === 'noto-naskh-arabic';
+      const shaped = needsShaping(object);
       const fontSize = textSize(object);
-      const chosen = shaped ? null : await chooseFont(object.fontChoice, object);
+      let chosen: typeof font | undefined;
+      if (!shaped && useAppearances && renderLine) {
+        await drawImage(renderLine(object, view));
+      } else if (!shaped) {
+        try {
+          const candidate = await chooseFont(object.fontChoice, object);
+          let supported = coverage.get(candidate);
+          if (!supported) {
+            supported = new Set(candidate.getCharacterSet());
+            coverage.set(candidate, supported);
+          }
+          if (/[\u0590-\u05ff]/u.test(object.text) || Array.from(object.text).some(char => !supported.has(char.codePointAt(0)!)))
+            throw new Error('This line needs a fallback font.');
+          candidate.encodeText(object.text);
+          chosen = candidate;
+        } catch (error) {
+          if (!renderLine) throw error;
+          await drawImage(renderLine(object, view));
+        }
+      }
       const advance = object.textAdvance ?? chosen?.widthOfTextAtSize(object.text, fontSize) ?? object.width * view.width;
       const textLeft = left + (object.width - advance / view.width) * (object.textAlign === 'center' ? .5 : object.textAlign === 'right' ? 1 : 0);
       const decoration = (offset: number) => {
@@ -195,27 +241,22 @@ export async function embedOverlays(bytes: Uint8Array, objects: OverlayObject[],
       if (object.bold && !standard) page.pushOperators(setStrokingColor(strokeColor), setLineWidth(fontSize * .025), setTextRenderingMode(TextRenderingMode.FillAndOutline));
       try { page.drawText(object.text, { x: 0, y: 0, size: fontSize, font: chosen, color: strokeColor,
         ySkew: degrees(object.italic && !standard ? 12 : 0), lineHeight: fontSize * 1.2, opacity }); }
-      catch { throw new Error('This text contains characters unsupported by the PDF text font. Use an image overlay for this text.'); }
+      catch (error) {
+        if (!renderLine) throw error;
+        return embedOverlays(bytes, objects, pages, renderLine, true);
+      }
       finally { page.pushOperators(popGraphicsState()); }
     } else if ((object.kind === 'image' || object.kind === 'video') && object.image) {
-      const match = /^data:image\/png;base64,(.+)$/.exec(object.image);
-      if (!match) throw new Error('The inserted image is not a PNG.');
-      let image = imageCache.get(object.image);
-      if (!image) {
-        image = await pdf.embedPng(Uint8Array.from(atob(match[1]), (char) => char.charCodeAt(0)));
-        imageCache.set(object.image, image);
-      }
-      const [x, y] = at(left, bottom);
-      const [rightX, rightY] = at(right, bottom);
-      const [topX, topY] = at(left, top);
-      page.drawImage(image, { x, y, width: Math.hypot(rightX - x, rightY - y), height: Math.hypot(topX - x, topY - y),
-        rotate: degrees(Math.atan2(rightY - y, rightX - x) * 180 / Math.PI), opacity });
-      if (object.kind === 'video') {
-        const corners = [at(left, top), at(right, top), at(left, bottom), at(right, bottom)];
-        const rect = [Math.min(...corners.map(p => p[0])), Math.min(...corners.map(p => p[1])), Math.max(...corners.map(p => p[0])), Math.max(...corners.map(p => p[1]))];
-        addVideoAnnotation(pdf, target.index, object, videoAssets.get(object.videoId!)!,
-          rect, { image: image.ref, matrix: [rightX - x, rightY - y, topX - x, topY - y, x - rect[0], y - rect[1]] });
-      }
+      await drawImage(object);
+    }
+  }
+  // Finalize fonts before saving so unrelated PDF errors never trigger a retry.
+  // A failed embed may have changed the document, so start over from clean bytes.
+  if (renderLine && !useAppearances) {
+    try {
+      for (const candidate of fontCache.values()) await candidate.embed();
+    } catch {
+      return embedOverlays(bytes, objects, pages, renderLine, true);
     }
   }
   return new Uint8Array(await pdf.save());

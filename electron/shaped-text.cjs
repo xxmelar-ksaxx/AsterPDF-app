@@ -140,12 +140,12 @@ function createShapedText(pdfium, document, page, original, objectIndex, replace
   }
 }
 
-function addShapedText(pdfium, document, page, text, fontBytes, size, matrix, color, bold = false, opacity = 1) {
-  return writeShapedLine(pdfium, document, page, text, fontBytes, size, matrix, [...color, Math.round(opacity * 255)], pdfium.FPDFPage_CountObjects(page), bold ? 2 : 0);
+function addShapedText(pdfium, document, page, text, fontBytes, size, matrix, color, bold = false, opacity = 1, layout) {
+  return writeShapedLine(pdfium, document, page, text, fontBytes, size, matrix, [...color, Math.round(opacity * 255)], pdfium.FPDFPage_CountObjects(page), bold ? 2 : 0, layout);
 }
 
-function writeShapedLine(pdfium, document, page, text, fontBytes, size, matrix, color, insertAt, renderMode) {
-  const { glyphs, mapped, positions, unitsPerEm } = shapedGlyphs(fontBytes, text);
+function writeShapedLine(pdfium, document, page, text, fontBytes, size, matrix, color, insertAt, renderMode, layout) {
+  const { glyphs, mapped, positions, unitsPerEm } = layout ?? shapedGlyphs(fontBytes, text);
   const memory = pdfium.pdfium;
   // An invisible logical line supplies searchable/copyable text. The positioned
   // visual glyphs map to zero-width characters so readers do not duplicate or

@@ -38,13 +38,15 @@ import { appendPdfs, composePagePlan, embedSignatures, type PageEdit, type Signa
 import { changePagePlan, initialPagePlan, remapPageSelection, type PlannedPage } from './pdf/page-plan';
 import { cropSignature, importSignature, loadSignatures, storeSignatures, type PlacedSignature, type SavedSignature, type SignatureStroke } from './signatures/library';
 import { signatureDrawFromViewport } from './signatures/placement';
-import { attachOverlayPackage, embedOverlays, isDrawingObject, readOverlayPackage, textSize, type OverlayObject, type TextAppearance } from './pdf/overlays';
+import { attachOverlayPackage, isDrawingObject, readOverlayPackage, textSize, type OverlayObject, type TextAppearance } from './pdf/overlays';
 import type { OverlayTool, PendingImage } from './components/OverlayLayer';
 import FontPicker, { type ColorCommand, type FontCommand, type FontSelection, type InstalledFont } from './components/FontPicker';
 import ColorPicker from './components/ColorPicker';
 import DrawInspector, { layerName, NumberField, type DrawStyle } from './components/DrawInspector';
 import SmartJustifyIcon from './components/SmartJustifyIcon';
-import { prepareTextForExport, textOverlaySize } from './components/text-overlay-size';
+import { exportOverlays } from './pdf/export-overlays';
+import { loadOverlayFonts } from './pdf/overlay-render';
+import { textOverlaySize } from './components/text-overlay-size';
 import { resolveTextFont } from './components/OriginalTextEditor';
 import UpdateSettings from './components/UpdateSettings';
 import AboutDialog from './components/AboutDialog';
@@ -287,7 +289,7 @@ export default function App() {
   const [fontEditing, setFontEditing] = useState<FontSelection | null>(null);
   const selectedText = selectedOverlay?.kind === 'text' ? selectedOverlay : undefined;
   const activeTextAppearance = selectedText && fontEditing?.overlayId !== selectedText.id ? selectedText : textAppearance;
-  const activeTextFont = resolveTextFont(selectedText?.fontChoice || overlayFontChoice || 'noto-sans', '', selectedText?.text || '', installedFonts, activeTextAppearance);
+  const activeTextFont = resolveTextFont(selectedText?.fontChoice || (fontEditing?.overlayId && fontEditing.choice) || overlayFontChoice || 'noto-sans', '', selectedText?.text || '', installedFonts, activeTextAppearance);
   const canFormatText = !busy && !selectedText?.locked && Boolean(selectedText || fontEditing?.overlayId || (!fontEditing && overlayTool === 'text'));
   const textFontSelection: FontSelection | null = selectedText && fontEditing?.overlayId !== selectedText.id
     ? { pageId: selectedText.pageId, index: -1, overlayId: selectedText.id, fontName: 'Added text',
@@ -299,7 +301,6 @@ export default function App() {
     if (selection) setSelectedOriginal(null);
     setFontEditing(selection);
     if (selection?.fontSize) setOverlayFontSize(Math.max(4, Math.min(500, selection.fontSize)));
-    if (selection?.overlayId) setOverlayFontChoice(selection.choice as OverlayObject['fontChoice']);
     if (selection?.overlayId) setTextAppearance(selection.appearance || {});
     if (selection?.color) setOverlayColor(selection.color);
   }, []);
@@ -669,11 +670,7 @@ export default function App() {
       // their fonts before showing them, even when opening in Comments mode.
       const restoredText = editable?.objects.filter((item) => item.kind === 'text') ?? [];
       const fonts = restoredText.some((item) => item.fontChoice?.startsWith('system:')) ? await ensureInstalledFonts() : [];
-      const fontSpecs = new Set(restoredText.map((item) => {
-        const style = resolveTextFont(item.fontChoice || 'helvetica', '', item.text || '', fonts, item);
-        return `${style.fontStyle} ${style.fontWeight} ${textSize(item)}px ${style.family}`;
-      }));
-      await Promise.all([...fontSpecs].map((spec) => window.document.fonts.load(spec)));
+      await loadOverlayFonts(restoredText, fonts);
       const bytes = editable?.base ?? imported;
       if (openingRef.current) {
         openingRef.current.bytes = bytes;
@@ -813,7 +810,7 @@ export default function App() {
   }, [externalOpen, busy, commentSaving, returningHome, preparingInstall, installing, signatureOpen, compressionOpen, discardRequestId,
     pendingSignatureRemoval, pendingSignatureDiscard, source?.path, openPath]);
 
-  const buildPendingPdf = useCallback(async (additionalNotes: NewNote[] = []): Promise<{ bytes: Uint8Array; base: Uint8Array; objects: OverlayObject[] }> => {
+  const buildPageBase = useCallback(async (additionalNotes: NewNote[] = []) => {
     if (!source) throw new Error('Open a PDF first.');
     const nativeBytes = transforms.length ? await window.aster.applyOriginalTransforms(source.bytes, transforms) : source.bytes;
     const arranged = pagePlan ? await composePagePlan(nativeBytes, pagePlan) : nativeBytes;
@@ -829,45 +826,35 @@ export default function App() {
       draws.push(signatureDrawFromViewport(placement, viewport, pageIndex));
     }
     const signed = await embedSignatures(arranged, draws);
+    const notes = [...drafts, ...additionalNotes];
+    const base = await changeComments(notes.length ? await addTextNotes(signed, notes) : signed, commentChanges);
+    return base;
+  }, [source, transforms, pagePlan, placedSignatures, effectivePages, document, drafts, commentChanges]);
+
+  const buildPendingPdf = useCallback(async (additionalNotes: NewNote[] = []) => {
+    const base = await buildPageBase(additionalNotes);
+    await loadOverlayFonts(overlays, installedFonts);
     const overlayPages = await Promise.all(effectivePages.map(async (planned, index) => {
       const page = await document!.getPage(planned.sourceIndex + 1);
       const natural = page.getViewport({ scale: 1 });
       return { pageId: planned.id, index, viewport: page.getViewport({ scale: 1, rotation: natural.rotation + planned.turns * 90 }) };
     }));
-    const notes = [...drafts, ...additionalNotes];
-    const base = await changeComments(notes.length ? await addTextNotes(signed, notes) : signed, commentChanges);
     const visibleIds = new Map(effectivePages.map((planned, index) => [planned.id, `source-${index}`]));
     const sizedOverlays = overlays.map((item) => {
       const target = overlayPages.find((page) => page.pageId === item.pageId);
       return item.kind === 'text' && target ? { ...item, ...textOverlaySize(item, target.viewport.width, target.viewport.height, installedFonts) } : item;
     });
     const objects = sizedOverlays.flatMap((item) => visibleIds.has(item.pageId) ? [{ ...item, pageId: visibleIds.get(item.pageId)! }] : []);
-    const exportObjects = (await Promise.all(sizedOverlays.map((item) => {
-      const target = overlayPages.find((page) => page.pageId === item.pageId);
-      return target ? prepareTextForExport(item, installedFonts, target.viewport.width, target.viewport.height) : Promise.resolve([]);
-    }))).flat();
-    let annotated = await embedOverlays(base, exportObjects, overlayPages);
-    const shaped = exportObjects.flatMap((item) => {
-      if (item.hidden || item.kind !== 'text' || !item.text || !(/[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff]/u.test(item.text) || item.fontChoice === 'noto-naskh-arabic')) return [];
-      const target = overlayPages.find((page) => page.pageId === item.pageId);
-      if (!target) return [];
-      const view = target.viewport;
-      const size = textSize(item);
-      const left = item.x * view.width + (item.width * view.width - (item.textAdvance ?? item.width * view.width)) * (item.textAlign === 'center' ? .5 : item.textAlign === 'right' ? 1 : 0);
-      const [x, y] = view.convertToPdfPoint(left, item.y * view.height + size);
-      const [rightX, rightY] = view.convertToPdfPoint(left + 10, item.y * view.height + size);
-      const angle = Math.atan2(rightY - y, rightX - x);
-      const color = [1, 3, 5].map((offset) => Number.parseInt(item.color.slice(offset, offset + 2), 16));
-      const shear = item.italic ? Math.tan(Math.PI / 15) : 0;
-      return [{ pageIndex: target.index, text: item.text, size, fontChoice: item.fontChoice, bold: item.bold,
-        matrix: [Math.cos(angle), Math.sin(angle), -Math.sin(angle) + shear * Math.cos(angle), Math.cos(angle) + shear * Math.sin(angle), x, y], color, opacity:item.opacity }];
-    });
-    if (shaped.length) annotated = await window.aster.embedShapedText(annotated, shaped);
+    const annotated = await exportOverlays(base, sizedOverlays, overlayPages, installedFonts);
     return { bytes: await attachOverlayPackage(annotated, base, objects), base, objects };
-  }, [source, pagePlan, placedSignatures, effectivePages, document, drafts, commentChanges, overlays, installedFonts, transforms]);
+  }, [buildPageBase, effectivePages, document, overlays, installedFonts]);
 
   const latestWordBuild = useRef(buildPendingPdf);
   useLayoutEffect(() => { latestWordBuild.current = buildPendingPdf; }, [buildPendingPdf]);
+  const latestPrintSource = useRef({ buildPageBase, effectivePages, overlays, installedFonts });
+  useLayoutEffect(() => {
+    latestPrintSource.current = { buildPageBase, effectivePages, overlays, installedFonts };
+  }, [buildPageBase, effectivePages, overlays, installedFonts]);
   async function printCurrentDocument() {
     if (!document || !source || busy || savingRef.current || installLockRef.current || returningHomeRef.current) return;
     savingRef.current = true;
@@ -881,8 +868,9 @@ export default function App() {
         id: crypto.randomUUID(), page: pendingPoint.page, x: pendingPoint.x, y: pendingPoint.y,
         author: authorName, ...trimComment({ text: noteText, bold: noteBold }), date: new Date().toISOString(), replyTo: pendingPoint.replyTo
       }] : [];
-      const { bytes } = await latestWordBuild.current(notes);
-      await printPdf(bytes, setSaveMessage, pages => new Promise(resolve => {
+      const current = latestPrintSource.current;
+      const base = await current.buildPageBase(notes);
+      await printPdf(base, current.effectivePages, current.overlays, current.installedFonts, setSaveMessage, pages => new Promise(resolve => {
         printDecision.current = resolve;
         setSaveMessage(null);
         setPrintPages(pages);
@@ -1456,7 +1444,7 @@ export default function App() {
     if (selected) {
       setOverlayColor(selected.color); setOverlayLineWidth(selected.lineWidth);
       if (selected.kind === 'text') {
-        setOverlayFontSize(textSize(selected)); setOverlayFontChoice(selected.fontChoice || 'helvetica');
+        setOverlayFontSize(textSize(selected));
         setTextAppearance({ bold: selected.bold, italic: selected.italic, underline: selected.underline, strikeThrough: selected.strikeThrough, textAlign: selected.textAlign, textSizing: selected.textSizing, lineSpacing: selected.lineSpacing, breakSpacing: selected.breakSpacing, paragraphGap:selected.paragraphGap });
       }
       if (selected.kind !== 'text' && selected.kind !== 'image' && selected.kind !== 'video') setDrawDefaults({ color: selected.color, lineWidth: selected.lineWidth,
@@ -2344,13 +2332,12 @@ export default function App() {
               if (selectedText && fontEditing?.overlayId !== selectedText.id) {
                 const updated = { ...selectedText, fontChoice: choice as OverlayObject['fontChoice'] };
                 const size = displayPageSize(effectivePages.findIndex((item) => item.id === updated.pageId) + 1);
-                setOverlayFontChoice(updated.fontChoice);
                 updateOverlay({ ...updated, ...textOverlaySize(updated, size.width, size.height, installedFonts) });
                 return;
               }
               if (!fontEditing) { setOverlayFontChoice(choice as OverlayObject['fontChoice']); return; }
               setFontEditing({ ...fontEditing, choice });
-              if (fontEditing.overlayId) setOverlayFontChoice(choice as OverlayObject['fontChoice']);
+              if (fontEditing.newText) setOverlayFontChoice(choice as OverlayObject['fontChoice']);
               setFontCommand((old) => ({ pageId: fontEditing.pageId, index: fontEditing.index, overlayId: fontEditing.overlayId, choice, sequence: (old?.sequence || 0) + 1 }));
             }} />
             <div className="text-format-tools" role="group" aria-label={t("Text formatting")} data-added-text-controls>
