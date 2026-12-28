@@ -1,5 +1,18 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+function officeExport(mode) {
+  return {
+    prepare: expectedPath => ipcRenderer.invoke(mode + ':prepare-export', expectedPath),
+    convert: (bytes, token, expectedPath) => ipcRenderer.invoke(mode + ':convert', bytes, token, expectedPath),
+    discard: token => ipcRenderer.invoke(mode + ':discard-export', token),
+    onProgress(handler) {
+      const listener = (_event, progress) => handler(progress);
+      ipcRenderer.on(mode + ':progress', listener);
+      return () => ipcRenderer.removeListener(mode + ':progress', listener);
+    }
+  };
+}
+
 contextBridge.exposeInMainWorld('aster', {
   setPresentation: enabled => ipcRenderer.invoke('pdf:presentation', enabled),
   onPresentationChanged: handler => {
@@ -65,22 +78,7 @@ embedShapedText: (bytes, placements) => ipcRenderer.invoke('pdf:embed-shaped-tex
   printDocx: () => ipcRenderer.invoke('docx:print'),
   listPrinters: () => ipcRenderer.invoke('pdf:printers'),
   printDocument: settings => ipcRenderer.invoke('pdf:print', settings),
-  prepareWordExport: expectedPath => ipcRenderer.invoke('word:prepare-export', expectedPath),
-  convertToWord: (bytes, token, expectedPath) => ipcRenderer.invoke('word:convert', bytes, token, expectedPath),
-  discardWordExport: token => ipcRenderer.invoke('word:discard-export', token),
-  prepareDataExport: expectedPath => ipcRenderer.invoke('data:prepare-export', expectedPath),
-  convertToData: (bytes, token, expectedPath) => ipcRenderer.invoke('data:convert', bytes, token, expectedPath),
-  discardDataExport: token => ipcRenderer.invoke('data:discard-export', token),
-  onDataProgress: handler => {
-    const listener = (_event, progress) => handler(progress);
-    ipcRenderer.on('data:progress', listener);
-    return () => ipcRenderer.removeListener('data:progress', listener);
-  },
-  onWordProgress: handler => {
-    const listener = (_event, progress) => handler(progress);
-    ipcRenderer.on('word:progress', listener);
-    return () => ipcRenderer.removeListener('word:progress', listener);
-  },
+  exports: { word: officeExport('word'), powerpoint: officeExport('powerpoint'), data: officeExport('data') },
   getRecentPdfs: () => ipcRenderer.invoke('recent:list'),
   recentAction: (filePath, action) => ipcRenderer.invoke('recent:action', filePath, action),
   setRecentPreview: (filePath, preview) => ipcRenderer.invoke('recent:set-preview', filePath, preview),
@@ -111,7 +109,7 @@ embedShapedText: (bytes, placements) => ipcRenderer.invoke('pdf:embed-shaped-tex
   },
   answerDiscardRequest: (id, discard) => ipcRenderer.send('pdf:confirm-discard-result', id, discard),
   onMenu: (channel, handler) => {
-    if (!['menu:home', 'menu:update', 'menu:open', 'menu:save', 'menu:save-as', 'menu:print', 'menu:find', 'menu:settings', 'menu:about', 'menu:undo', 'menu:redo', 'menu:pdf-to-word', 'menu:pdf-to-data'].includes(channel)) return () => {};
+    if (!['menu:home', 'menu:update', 'menu:open', 'menu:save', 'menu:save-as', 'menu:print', 'menu:find', 'menu:settings', 'menu:about', 'menu:undo', 'menu:redo', 'menu:pdf-to-word', 'menu:pdf-to-powerpoint', 'menu:pdf-to-data'].includes(channel)) return () => {};
     const listener = () => handler();
     ipcRenderer.on(channel, listener);
     return () => ipcRenderer.removeListener(channel, listener);

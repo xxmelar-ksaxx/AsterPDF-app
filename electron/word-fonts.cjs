@@ -18,7 +18,7 @@ function officeInstance(loaded, name, wantedStyle) {
   return { ...loaded, face: face.getVariation(style), office: { family, bold, italic: /italic|oblique/i.test(style) } };
 }
 
-function createWordFonts(catalog = []) {
+function createWordFonts(catalog = [], { embed = true } = {}) {
   const faces = new Map(), matches = new Map(), embedded = new Map(), issues = new Set();
   const styleOf = value => ({ bold: /bold|black|semibold|demi/i.test(value), italic: /italic|oblique/i.test(value) });
   const load = entry => {
@@ -92,6 +92,7 @@ function createWordFonts(catalog = []) {
     }
     const { face, bytes, entry } = loaded;
     const style = styleOf(entry.style);
+    if (!embed) return { face, family: entry.family, bold: style.bold, italic: style.italic, ...loaded.office };
     const rights = face['OS/2']?.fsType;
     // Editable DOCX needs editable/installable embedding rights, which are
     // stricter than the preview/print permission used for PDF rendering.
@@ -140,7 +141,8 @@ function createWordFonts(catalog = []) {
           const desiredWidth = run.box[2] - run.box[0];
           const requested = Math.round(100 * desiredWidth / ((right - left) * unit));
           const scale = Math.max(50, Math.min(200, requested));
-          if (scale !== requested) issues.add('Some PDF text has unusual horizontal scaling. Review those lines in Word.');
+          if (scale !== requested) issues.add(embed ? 'Some PDF text has unusual horizontal scaling. Review those lines in Word.'
+            : 'Some text has unusual horizontal scaling. Check the spacing on the slides.');
           run.word = { family: match.family, bold: match.bold, italic: match.italic, size, scale,
             advance: pen * unit * scale / 100, leftBearing: left * unit * scale / 100,
             rightBearing: (pen - right) * unit * scale / 100,

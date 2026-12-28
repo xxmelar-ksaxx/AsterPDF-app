@@ -13,7 +13,7 @@ const { createUpdateService, updateArchitecture } = require('./updates.cjs');
 const { createUpdateInstaller } = require('./update-installer.cjs');
 const { pdfPathsFromArguments, createFileOpenQueue } = require('./file-open.cjs');
 const { createWorkspaces } = require('./workspaces.cjs');
-const { createWordExport } = require('./word-export.cjs');
+const { createOfficeExport } = require('./office-export.cjs');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'aster', privileges: { standard: true, secure: true, supportFetchAPI: true } }
@@ -62,8 +62,10 @@ function createDocumentController(tab) {
   let currentPath = null, dirty = false, saving = false, writing = false, preparedCompressedSave = null;
   let discardPrompt = null;
   const closePromptRunning = false;
-  const wordExport = createWordExport({ dialog, getWindow: () => tab.owner.window, getCurrentPath: () => currentPath, sameFile, validatePdfBytes, listInstalledFonts });
-  const dataExport = createWordExport({ dialog, getWindow: () => tab.owner.window, getCurrentPath: () => currentPath, sameFile, validatePdfBytes, listInstalledFonts, mode: 'data' });
+  const exporters = new Map(['word', 'powerpoint', 'data'].map(mode => [mode, createOfficeExport({
+    mode, dialog, translate: uiText, getWindow: () => tab.owner.window, getCurrentPath: () => currentPath,
+    sameFile, validatePdfBytes, listInstalledFonts
+  })]));
   const fileOpenQueue = createFileOpenQueue({ send: request => tab.contents.send('pdf:external-open', request), extensions: [...SUPPORTED] });
   const handlers = new Map(), events = new Map();
   const documentIpc = {
@@ -234,22 +236,19 @@ async function finishCompressedSave(rawBytes, token, expectedPath, keepSource) {
     return workspace.openFile(filePath, tab.owner, tab);
   });
   documentIpc.handle('pdf:save', (event, bytes, saveAs, expectedPath) => { requireApp(event); return savePdf(bytes, Boolean(saveAs), expectedPath); });
-  documentIpc.handle('word:prepare-export', (event, expectedPath) => { requireApp(event); return wordExport.prepare(expectedPath); });
-  documentIpc.handle('word:convert', (event, bytes, token, expectedPath) => {
-    requireApp(event);
-    return wordExport.convert(bytes, token, expectedPath, message => {
-      if (!event.sender.isDestroyed()) event.sender.send('word:progress', { token, message });
+  for (const [mode, exporter] of exporters) {
+    documentIpc.handle(mode + ':prepare-export', (event, expectedPath) => {
+      requireApp(event);
+      return exporter.prepare(expectedPath);
     });
-  });
-  documentIpc.handle('word:discard-export', (event, token) => { requireApp(event); wordExport.discard(token); });
-  documentIpc.handle('data:prepare-export', (event, expectedPath) => { requireApp(event); return dataExport.prepare(expectedPath); });
-  documentIpc.handle('data:convert', (event, bytes, token, expectedPath) => {
-    requireApp(event);
-    return dataExport.convert(bytes, token, expectedPath, message => {
-      if (!event.sender.isDestroyed()) event.sender.send('data:progress', { token, message });
+    documentIpc.handle(mode + ':convert', (event, bytes, token, expectedPath) => {
+      requireApp(event);
+      return exporter.convert(bytes, token, expectedPath, message => {
+        if (!event.sender.isDestroyed()) event.sender.send(mode + ':progress', { token, message });
+      });
     });
-  });
-  documentIpc.handle('data:discard-export', (event, token) => { requireApp(event); dataExport.discard(token); });
+    documentIpc.handle(mode + ':discard-export', (event, token) => { requireApp(event); exporter.discard(token); });
+  }
   documentIpc.handle('pdf:close-document', async (event, expectedPath) => {
     requireApp(event);
     if (typeof expectedPath !== 'string' || currentPath !== expectedPath) return false;
@@ -415,7 +414,7 @@ documentIpc.handle('pdf:embed-shaped-text', async (event, bytes, placements) => 
   documentIpc.on('pdf:set-saving', (event, value) => { if (appOrigin(event)) { saving = value === true; workspace.publish(tab.owner); } });
   return { handlers, events, queue: fileOpenQueue, readFile, confirmDiscard,
     get currentPath() { return currentPath; }, get dirty() { return dirty; }, get saving() { return saving; }, get writing() { return writing; },
-    dispose() { fileOpenQueue.reset(); discardPrompt?.resolve(false); wordExport.dispose(); dataExport.dispose(); }
+    dispose() { fileOpenQueue.reset(); discardPrompt?.resolve(false); for (const exporter of exporters.values()) exporter.dispose(); }
   };
 }
 async function settingsFile() {
@@ -559,6 +558,7 @@ app.whenReady().then(async () => {
     { label: 'View', submenu: [{ role: 'togglefullscreen' }] },
     { label: 'Tools', submenu: [
       { label: 'PDF to Word', click: () => send('menu:pdf-to-word') },
+      { label: 'PDF to PowerPoint', click: () => send('menu:pdf-to-powerpoint') },
       { label: 'PDF to Data', click: () => send('menu:pdf-to-data') }
     ] },
     { label: 'Settings', submenu: [{ label: 'Settings…', click: () => send('menu:settings') }] },

@@ -1,17 +1,16 @@
 const { parentPort, workerData } = require('node:worker_threads');
 const fs = require('node:fs/promises');
 const { init } = require('@embedpdf/pdfium');
-const { pageArtwork } = require('./word-artwork.cjs');
+const { officePage } = require('./office-page.cjs');
 const {
   Document, Packer, Paragraph, TextRun, ImageRun, Table, TableRow, TableCell,
   WidthType, TableLayoutType, TableAnchorType, OverlapType, HeightRule, LineRuleType,
   AlignmentType, SectionType, BorderStyle, PageOrientation,
   HorizontalPositionRelativeFrom, VerticalPositionRelativeFrom, TextWrappingType
 } = require('docx');
-const { inspectPage } = require('./pdf-page-content.cjs');
 
 const { createWordFonts, fitLine } = require('./word-fonts.cjs');
-const { positionedLines, positionedShape, textFrames, rtl } = require('./word-positioning.cjs');
+const { positionedShape, rtl } = require('./word-positioning.cjs');
 
 const twips = points => Math.round(points * 20);
 const MAX_PAGE_POINTS = 22 * 72;
@@ -175,16 +174,9 @@ async function convert() {
         const scale = Math.min(1, MAX_PAGE_POINTS / Math.max(sourceWidth, sourceHeight));
         const width = sourceWidth * scale, height = sourceHeight * scale;
         if (scale < 1) scaledPages++;
-        const { runs, tables, graphics } = inspectPage(engine, page, width, height, true, scale);
-        await fonts.recoverArabic(engine, pdf, page, runs, scale);
-        const inTables = new Set(tables.flatMap(table => table.runs));
-        const lines = positionedLines(runs.filter(run => !inTables.has(run)));
-        const cells = tables.flatMap(table => table.cells);
-        for (const cell of cells) cell.lines = positionedLines(cell.runs, true);
-        await fonts.prepare([...lines, ...cells.flatMap(cell => cell.lines)].flatMap(line => line.runs));
+        const { runs, tables, frames, artwork } = await officePage(engine, pdf, page, fonts, width, height, scale);
         textCount += runs.length; tableCount += tables.length;
         if (runs.some(run => run.text.includes('\ufffd'))) warnings.push(`Page ${index + 1} contains text with missing character mappings.`);
-        const artwork = pageArtwork(engine, page, width, height, graphics);
         if (!runs.length && artwork.length) imageOnlyPages.push(index + 1);
         for (const item of artwork) item.behind = tables.length > 0;
         // One anchor paragraph per page prevents dense layouts spilling to a
@@ -192,7 +184,7 @@ async function convert() {
         const anchor = new Paragraph({ bidirectional: false, spacing: { before: 0, after: 0, line: 20, lineRule: LineRuleType.EXACT },
           children: [
             ...artwork.map(item => item.data ? wordPicture(item, drawingId++) : positionedShape(item, drawingId++)),
-            ...textFrames(lines).map(frame => wordFrame(frame, workerData.fonts, drawingId++))
+            ...frames.map(frame => wordFrame(frame, workerData.fonts, drawingId++))
           ] });
         const blocks = tables.map(table => tableToWord(table, workerData.fonts));
         // docx swaps width/height for landscape, so supply portrait-ordered

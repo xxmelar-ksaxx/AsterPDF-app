@@ -20,13 +20,17 @@ function inspectPage(engine, page, width, height, hideExportedContent = true, pa
   const textPage = engine.FPDFText_LoadPage(page);
   if (!textPage) { memory.wasmExports.free(ptr); throw new Error('Could not read PDF text.'); }
   try {
+    const symbols = new Set();
     const runs = conversionTextRuns(engine, textPage, hideExportedContent).flatMap(run => {
       const corners = [[run.box[0], run.box[1]], [run.box[2], run.box[1]], [run.box[0], run.box[3]], [run.box[2], run.box[3]]].map(([x, y]) => point(x, y));
       const box = [Math.min(...corners.map(p => p[0])), Math.min(...corners.map(p => p[1])),
         Math.max(...corners.map(p => p[0])), Math.max(...corners.map(p => p[1]))];
-      // Some layout tools emit an invisible private-use spacer. Sending it
-      // to Word turns it into a missing-character square.
-      if (hideExportedContent && box[1] === box[3] && /^[\p{Co}\s]+$/u.test(run.text)) return [];
+      // Private-use dingbats have no portable Unicode equivalent. Keep
+      // visible ones as artwork instead of substituting a missing glyph.
+      if (hideExportedContent && /^[\p{Co}\s]+$/u.test(run.text)) {
+        if (box[1] !== box[3]) symbols.add(run.object);
+        return [];
+      }
       // Keep hard line breaks as separate, editable Word paragraphs.
       const lines = cleanText(run.text).split(/\r\n|\r|\n/).filter(text => text.trim());
       // Coordinates go through PageToDevice, but font sizes and stroke weights
@@ -99,7 +103,7 @@ function inspectPage(engine, page, width, height, hideExportedContent = true, pa
     // Only hide text we can replace. Unmapped glyphs remain part of the artwork.
     const exportedText = new Set(runs.map(run => run.object));
     for (const { object, type, topLevel } of objects) {
-      if (!hideExportedContent || type !== 1) continue;
+      if (!hideExportedContent || type !== 1 || symbols.has(object)) continue;
       if (!exportedText.has(object) && topLevel && engine.FPDFPageObj_GetBounds(object, ptr, ptr + 4, ptr + 8, ptr + 12)) {
         // PDFium omits duplicate glyphs and layout spaces from its character
         // list. Don't leave a second, immovable copy under that Word text.

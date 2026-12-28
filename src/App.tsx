@@ -26,7 +26,7 @@ import { addTextNotes, changeComments, readAllPageComments, noteAsComment, comme
 import { selectedPdfText } from './components/PdfTextSelection';
 import { captureMarkups, restoreMarkupOverrides, type MarkupSnapshot } from './pdf/markup-history';
 import { prepareCommentSave } from './pdf/comment-save';
-import type { OpenedPdf, RecentPdf, WordExportResult, OriginalObjectSelection, OriginalObjectChange } from './types';
+import type { OpenedPdf, RecentPdf, ExportKind, OfficeExportResult, OriginalObjectSelection, OriginalObjectChange } from './types';
 import type { OpenedFile } from './types';
 import PdfPage, { pageScale, type PageSize, type PendingPoint, type Zoom } from './components/PdfPage';
 import PresentationView from './components/PresentationView';
@@ -232,8 +232,8 @@ export default function App() {
   const pageRendered = useCallback((pdf: PDFDocumentProxy, page: number) => {
     if (page === 1 && openingRef.current?.pdf === pdf) finishOpening();
   }, [finishOpening]);
-  const [wordExporting, setWordExporting] = useState<'word' | 'data' | null>(null);
-  const [wordExportResult, setWordExportResult] = useState<(WordExportResult & { kind: 'word' | 'data' }) | null>(null);
+  const [officeExporting, setOfficeExporting] = useState<ExportKind | null>(null);
+  const [officeExportResult, setOfficeExportResult] = useState<(OfficeExportResult & { kind: ExportKind }) | null>(null);
   const [editingDirty, setEditingDirty] = useState(false);
   const [pagePlan, setPagePlan] = useState<PlannedPage[] | null>(null);
   const [selectedPages, setSelectedPages] = useState<Set<number>>(new Set());
@@ -860,8 +860,8 @@ export default function App() {
     return { bytes: await attachOverlayPackage(annotated, base, objects), base, objects };
   }, [buildPageBase, effectivePages, document, overlays, installedFonts]);
 
-  const latestWordBuild = useRef(buildPendingPdf);
-  useLayoutEffect(() => { latestWordBuild.current = buildPendingPdf; }, [buildPendingPdf]);
+  const latestExportBuild = useRef(buildPendingPdf);
+  useLayoutEffect(() => { latestExportBuild.current = buildPendingPdf; }, [buildPendingPdf]);
   const latestPrintSource = useRef({ buildPageBase, effectivePages, overlays, installedFonts });
   useLayoutEffect(() => {
     latestPrintSource.current = { buildPageBase, effectivePages, overlays, installedFonts };
@@ -898,40 +898,44 @@ export default function App() {
     }
   }
 
-  const exportDocument = useCallback(async (kind: 'word' | 'data') => {
+  const exportDocument = useCallback(async (kind: ExportKind) => {
     if (!source || !document) { setError('Open a PDF before exporting its content.'); return; }
     if (busy || savingRef.current || returningHomeRef.current || installLockRef.current) return;
     savingRef.current = true;
     window.aster.setSaving(true);
+    const exporter = window.aster.exports[kind];
     let prepared: { token: string; path: string } | null = null;
     let unsubscribe: (() => void) | undefined;
     try {
       // Ask for the destination before any conversion or expensive preparation.
-      prepared = await (kind === 'data' ? window.aster.prepareDataExport : window.aster.prepareWordExport)(source.path);
+      prepared = await exporter.prepare(source.path);
       if (!prepared) return;
       await finishInlineEdits();
-      setBusy(true); setWordExporting(kind); setWordExportResult(null);
+      setBusy(true); setOfficeExporting(kind); setOfficeExportResult(null);
       window.aster.setSaving(true);
       setSaveMessage('Preparing the current PDF…');
       await paintSaveFeedback();
-      unsubscribe = (kind === 'data' ? window.aster.onDataProgress : window.aster.onWordProgress)(progress => {
-        if (progress.token === prepared?.token) setSaveMessage(progress.message);
+      unsubscribe = exporter.onProgress(progress => {
+        if (progress.token !== prepared?.token) return;
+        const slide = /^Converting slide (\d+) of (\d+)…$/.exec(progress.message);
+        setSaveMessage(slide ? t('Converting slide {0} of {1}…', slide[1], slide[2]) : progress.message);
       });
       const additionalNotes: NewNote[] = pendingPoint && noteText.trim() && authorName ? [{
         id: crypto.randomUUID(), page: pendingPoint.page, x: pendingPoint.x, y: pendingPoint.y,
         author: authorName, ...trimComment({ text: noteText, bold: noteBold }), date: new Date().toISOString(), replyTo: pendingPoint.replyTo
       }] : [];
-      const { bytes } = await latestWordBuild.current(additionalNotes);
-      const result = await (kind === 'data' ? window.aster.convertToData : window.aster.convertToWord)(bytes, prepared.token, source.path);
-      setWordExportResult({ ...result, kind }); setError('');
+      const { bytes } = await latestExportBuild.current(additionalNotes);
+      const result = await exporter.convert(bytes, prepared.token, source.path);
+      setOfficeExportResult({ ...result, kind }); setError('');
     } catch (cause) {
-      setError(`Could not ${kind === 'data' ? 'extract PDF data' : 'convert PDF to Word'}: ${messageOf(cause)}`);
+      const reason = kind === 'data' ? 'Could not extract PDF data' : kind === 'powerpoint' ? 'Could not convert PDF to PowerPoint' : 'Could not convert PDF to Word';
+      setError(`${t(reason)}: ${messageOf(cause)}`);
     } finally {
       unsubscribe?.();
-      if (prepared) await (kind === 'data' ? window.aster.discardDataExport : window.aster.discardWordExport)(prepared.token).catch(() => {});
+      if (prepared) await exporter.discard(prepared.token).catch(() => {});
       savingRef.current = false;
       window.aster.setSaving(false);
-      setBusy(false); setSaveMessage(null); setWordExporting(null);
+      setBusy(false); setSaveMessage(null); setOfficeExporting(null);
     }
   }, [source, document, busy, pendingPoint, noteText, noteBold, authorName]);
 
@@ -1656,6 +1660,7 @@ export default function App() {
       window.aster.onMenu('menu:settings', () => { if (!installLockRef.current) setSettingsOpen(true); }),
       window.aster.onMenu('menu:about', () => { if (!installLockRef.current && !openingRef.current && !savingRef.current) setAboutOpen(true); }),
       window.aster.onMenu('menu:pdf-to-word', () => { void exportDocument('word'); }),
+      window.aster.onMenu('menu:pdf-to-powerpoint', () => { void exportDocument('powerpoint'); }),
       window.aster.onMenu('menu:pdf-to-data', () => { void exportDocument('data'); })
     ];
     return () => subscriptions.forEach((unsubscribe) => unsubscribe());
@@ -2614,16 +2619,16 @@ export default function App() {
       <h2 id="install-title">{preparingInstall ? t("Saving before restart…") : t("Restarting to install…")}</h2>
       <progress aria-labelledby="install-title" /><p role="status">{preparingInstall ? t("Please wait while your PDF changes are saved.") : t("Your changes are saved. AsterPDF will reopen after the update.")}</p>
     </div></div>}
-    {wordExportResult && <div className="word-export-notice" role="status">
-      <div><strong>{t("Saved")} {wordExportResult.name}</strong>
-        <p>{wordExportResult.pages} {t("source pages ·")} {wordExportResult.tables} {t("editable tables.")}
-          {' '}{wordExportResult.kind === 'data' ? t("Review extraction notes before using the figures.") : t("Review the converted layout before use.")}</p>
-        {wordExportResult.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
+    {officeExportResult && <div className="word-export-notice" role="status">
+      <div><strong>{t("Saved")} {officeExportResult.name}</strong>
+        <p>{officeExportResult.pages} {officeExportResult.kind === 'powerpoint' ? t('slides ·') : t("source pages ·")} {officeExportResult.tables} {t("editable tables.")}
+          {' '}{officeExportResult.kind === 'data' ? t("Review extraction notes before using the figures.") : t("Review the converted layout before use.")}</p>
+        {officeExportResult.warnings.map((warning, index) => <p key={index}>{t(warning)}</p>)}
       </div>
-      <button className="icon-button" aria-label={t("Dismiss Word export result")} onClick={() => setWordExportResult(null)}><X size={17} /></button>
+      <button className="icon-button" aria-label={t("Dismiss export result")} onClick={() => setOfficeExportResult(null)}><X size={17} /></button>
     </div>}
-    <SaveFeedback message={discardRequestId ? null : openingMessage || (saveMessage ? (wordExporting ? saveMessage : compressionProgress || saveMessage) : null)}
-      title={openingMessage ? t("Opening your PDF") : printing ? t("Preparing print preview") : wordExporting === 'data' ? t("Extracting PDF data") : wordExporting ? t("Converting to Word") : t("Saving your PDF")} />
+    <SaveFeedback message={discardRequestId ? null : openingMessage || (saveMessage ? (officeExporting ? saveMessage : compressionProgress || saveMessage) : null)}
+      title={openingMessage ? t("Opening your PDF") : printing ? t("Preparing print preview") : officeExporting === 'data' ? t("Extracting PDF data") : officeExporting === 'powerpoint' ? t("Converting to PowerPoint") : officeExporting ? t("Converting to Word") : t("Saving your PDF")} />
     {printPages && source && <PrintPreview pages={printPages} initialPage={pageNumber} name={source.path.split(/[\\/]/).pop() || 'Document'}
       onFinish={print => { setPrintPages(null); printDecision.current?.(print); printDecision.current = null; }} />}
     {discardRequestId && <div className="modal-backdrop discard-backdrop"><div className="settings-modal discard-modal" role="alertdialog" aria-modal="true" aria-labelledby="discard-title" aria-describedby="discard-description">

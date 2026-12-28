@@ -49,14 +49,12 @@ declare global {
       printDocx(): Promise<Uint8Array>;
       listPrinters(): Promise<{ name: string; displayName: string }[]>;
       printDocument(settings: PrinterSettings): Promise<void>;
-      prepareWordExport(expectedPath: string): Promise<{ token: string; path: string } | null>;
-      convertToWord(bytes: Uint8Array, token: string, expectedPath: string): Promise<WordExportResult>;
-      discardWordExport(token: string): Promise<void>;
-      prepareDataExport(expectedPath: string): Promise<{ token: string; path: string } | null>;
-      convertToData(bytes: Uint8Array, token: string, expectedPath: string): Promise<WordExportResult>;
-      discardDataExport(token: string): Promise<void>;
-      onDataProgress(handler: (progress: { token: string; message: string }) => void): () => void;
-      onWordProgress(handler: (progress: { token: string; message: string }) => void): () => void;
+      exports: Record<ExportKind, {
+        prepare(expectedPath: string): Promise<{ token: string; path: string } | null>;
+        convert(bytes: Uint8Array, token: string, expectedPath: string): Promise<OfficeExportResult>;
+        discard(token: string): Promise<void>;
+        onProgress(handler: (progress: { token: string; message: string }) => void): () => void;
+      }>;
       getRecentPdfs(): Promise<RecentPdf[]>;
       recentAction(filePath: string, action: 'pin' | 'unpin' | 'remove' | 'reveal'): Promise<RecentPdf[]>;
       setRecentPreview(path: string, preview: string): Promise<void>;
@@ -74,7 +72,7 @@ declare global {
       setSaving(value: boolean): void;
       onDiscardRequest(handler: (id: string) => void): () => void;
       answerDiscardRequest(id: string, discard: boolean): void;
-      onMenu(channel: 'menu:home' | 'menu:update' | 'menu:open' | 'menu:save' | 'menu:save-as' | 'menu:print' | 'menu:find' | 'menu:settings' | 'menu:about' | 'menu:undo' | 'menu:redo' | 'menu:pdf-to-word' | 'menu:pdf-to-data', handler: () => void): () => void;
+      onMenu(channel: 'menu:home' | 'menu:update' | 'menu:open' | 'menu:save' | 'menu:save-as' | 'menu:print' | 'menu:find' | 'menu:settings' | 'menu:about' | 'menu:undo' | 'menu:redo' | 'menu:pdf-to-word' | 'menu:pdf-to-powerpoint' | 'menu:pdf-to-data', handler: () => void): () => void;
     };
   }
 }
@@ -86,7 +84,8 @@ export interface OpenedPdf {
   needsSave?: boolean;
 }
 
-export interface WordExportResult { path: string; name: string; pages: number; tables: number; warnings: string[] }
+export type ExportKind = 'word' | 'powerpoint' | 'data';
+export interface OfficeExportResult { path: string; name: string; pages: number; tables: number; warnings: string[] }
 
 export interface UpdateStatus {
   transfer: {
