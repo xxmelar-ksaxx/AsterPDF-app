@@ -362,6 +362,11 @@ documentIpc.handle('pdf:embed-shaped-text', async (event, bytes, placements) => 
     editClipboard = pending;
     try { await pending; } catch (error) { if (editClipboard === pending) editClipboard = null; throw error; }
   });
+  documentIpc.handle('edit:copy-text', (event, text) => {
+    requireApp(event);
+    if (typeof text !== 'string' || text.length > 10000000) throw new Error('Invalid clipboard text.');
+    return clipboard.writeText(text);
+  });
   documentIpc.handle('edit:clipboard', async () => {
     const token = editClipboardToken;
     const objects = await editClipboard;

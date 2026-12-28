@@ -1,3 +1,4 @@
+import { useTextRange } from './useTextRange';
 import { t } from '../i18n';
 import { joinParagraphFrames } from './join-paragraph-frames';
 import { detectParagraphs, type Paragraph } from '../pdf/paragraphs';
@@ -26,7 +27,7 @@ import type { ColorCommand, FontCommand, FontSelection, InstalledFont } from './
 import type { OriginalPdfObject, OriginalPdfText } from '../types';
 import OriginalTextEditor, { resolveTextFont, type TextEdit } from './OriginalTextEditor';
 import OriginalObjectLayer from './OriginalObjectLayer';
-import useOriginalDragPreview, { type PreviewBox } from './useOriginalDragPreview';
+import useOriginalDragPreview from './useOriginalDragPreview';
 import { transformedObject, transformedText, isOriginalDeleted, stageObjectPatch } from '../pdf/original-transforms';
 import type { OriginalTransform } from '../types';
 import type { OriginalObjectChange, OriginalObjectSelection } from '../types';
@@ -65,10 +66,8 @@ type Props = {
   fontCommand: FontCommand | null;
   colorCommand: ColorCommand | null;
   installedFonts: InstalledFont[];
-  onMoveOriginalText: (pageIndex: number, objectIndex: number, text: string, dx: number, dy: number) => Promise<void>;
   paragraphRequest: {indices: number[]} | null;
   onRequestHandled: () => void;
-  paragraphMode: boolean;
   onReplaceParagraph: (pageIndex: number, sources: OriginalPdfText[], replacement: OverlayObject, overlayIds?: string[]) => void;
   originalTransforms: OriginalTransform[];
   pageNumber: number;
@@ -112,6 +111,7 @@ type Props = {
   onSelectSignature: (id: string | null) => void;
   onDeleteSignature: (id: string) => void;
   overlayTool: OverlayTool | null;
+  moveOnly: boolean;
   drawActive: boolean;
   overlayColor: string;
   overlayLineWidth: number;
@@ -130,16 +130,17 @@ type Props = {
 };
 
 export default function PdfPage({
-  searchHits, searchActive, searchOverlayText, onRevealFind, paragraphRequest, onRequestHandled, paragraphMode, onReplaceParagraph, editSelection, onSelectEditObjects, onSelectNativeText, onMoveEditSelection, onCopyEditSelection, onDeleteEditSelection, document, getSourceBytes, originalTransforms, inspectOriginalText, objectEditingBusy, originalObjectSelection, onSelectOriginalObject, onEditOriginalObject, onCommitOriginalText, onMoveOriginalText, onFontEditChange, fontCommand, colorCommand, installedFonts, pageNumber, sourcePageNumber, rotation, size, zoom, viewerWidth, viewerRef, comments, selectedId,
+  searchHits, searchActive, searchOverlayText, onRevealFind, paragraphRequest, onRequestHandled, onReplaceParagraph, editSelection, onSelectEditObjects, onSelectNativeText, onMoveEditSelection, onCopyEditSelection, onDeleteEditSelection, document, getSourceBytes, originalTransforms, inspectOriginalText, objectEditingBusy, originalObjectSelection, onSelectOriginalObject, onEditOriginalObject, onCommitOriginalText, onFontEditChange, fontCommand, colorCommand, installedFonts, pageNumber, sourcePageNumber, rotation, size, zoom, viewerWidth, viewerRef, comments, selectedId,
   popupCommentId, onCloseComment, onOpenCommentSidebar, commentsActive, markingText, insertingText, onMark, selectingLinks, editActive, onLinkMenu, onNavigateLink, onCommentColor, onAddMarkupComment, onDeleteMarkup, onReplyComment, recentColors, commentEditingDisabled,
   placing, pendingPoint, pageId, signatures, selectedSignatureId, placingSignature,
   registerPage, onMeasure, onPlace, onSelectComment, onAddSignature, onUpdateSignature, onSelectSignature, onDeleteSignature,
-  overlayTool, drawActive, overlayColor, overlayLineWidth, drawStyle, overlayFontSize, textAppearance, overlayFontChoice, overlayImage, overlays, selectedOverlayId,
+  overlayTool, moveOnly, drawActive, overlayColor, overlayLineWidth, drawStyle, overlayFontSize, textAppearance, overlayFontChoice, overlayImage, overlays, selectedOverlayId,
   onAddOverlay, onUpdateOverlay, onDeleteOverlay, onSelectOverlay, onError, onRenderSettled
 }: Props) {
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [reviewViewport, retainReview] = useState<PageViewport | null>(null);
   const [near, setNear] = useState(false);
   const [viewport, setViewport] = useState<PageViewport | null>(null);
   const [ready, setReady] = useState(false);
@@ -147,8 +148,6 @@ export default function PdfPage({
   const [originalText, setOriginalText] = useState<OriginalPdfText[]>([]);
   const [editingOriginal, setEditingOriginal] = useState<TextEdit | null>(null);
   const editingOriginalRef = useRef<typeof editingOriginal>(null);
-  const originalDragRef = useRef<{ index: number; text: string; startX: number; startY: number; box: PreviewBox } | null>(null);
-  const [originalDrag, setOriginalDrag] = useState<{ index: number; dx: number; dy: number } | null>(null);
   const [paragraphDraft, setParagraphDraft] = useState<(Paragraph & {caret?: {x:number; y:number}}) | null>(null);
   const pendingParagraph = useRef(0);
   const [preparingParagraph, setPreparingParagraph] = useState<string | null>(null);
@@ -160,7 +159,7 @@ export default function PdfPage({
     window.addEventListener('pointerdown', cancel, true);
     window.addEventListener('keydown', key);
     return () => { pendingParagraph.current++; window.removeEventListener('pointerdown', cancel, true); window.removeEventListener('keydown', key); };
-  }, [getSourceBytes, originalTransforms, overlayTool, paragraphMode, viewport]);
+  }, [getSourceBytes, originalTransforms, overlayTool, viewport]);
   const withoutParagraph = useCallback((block:Paragraph) => block.sources.reduce((changes,source) =>
     stageObjectPatch(changes,sourcePageNumber-1,source.index,{deleted:true,text:source.text}),originalTransforms),
     [sourcePageNumber,originalTransforms]);
@@ -186,12 +185,8 @@ export default function PdfPage({
       if (pendingParagraph.current === request) setPreparingParagraph(null);
     }
   };
-  const groupDrag=useEditSelectionDrag({selection:editSelection,pageId,viewport,stage:stageRef,overlays,preview:livePreview,
+  const groupDrag=useEditSelectionDrag({moveOnly,selection:editSelection,pageId,viewport,stage:stageRef,overlays,preview:livePreview,
     disabled:Boolean(paragraphDraft)||objectEditingBusy||!editActive||(overlayTool!=='select'&&overlayTool!=='text'),onMove:onMoveEditSelection,onCopy:onCopyEditSelection,onDelete:onDeleteEditSelection,onError});
-  useEffect(() => {
-    const cancel = (event: KeyboardEvent) => { if (event.key === 'Escape' && originalDragRef.current) { originalDragRef.current = null; setOriginalDrag(null); livePreview.cancel(); } };
-    window.addEventListener('keydown', cancel); return () => window.removeEventListener('keydown', cancel);
-  }, []);
   const [signatureCursor, setSignatureCursor] = useState<{ x: number; y: number } | null>(null);
   const [signatureMenu, setSignatureMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const dragRef = useRef<{ id: string; mode: 'move' | 'resize'; startX: number; startY: number; placement: PlacedSignature } | null>(null);
@@ -240,12 +235,12 @@ export default function PdfPage({
   }, [editingOriginal]);
 
   const paragraphBlocks = useMemo(() => {
-    if (!paragraphMode || !viewport || !inspectOriginalText) return [];
+    if (!viewport || !inspectOriginalText) return [];
     const candidates = originalText.filter(text => !isOriginalDeleted(originalTransforms, sourcePageNumber-1, text.index))
       .map(text => transformedText(text, originalTransforms, sourcePageNumber-1));
     const native = detectParagraphs(candidates, viewport, viewport.width / size.width, pageId, installedFonts);
     return joinParagraphFrames(native,overlays,size.width,size.height,installedFonts);
-  }, [paragraphMode, viewport, inspectOriginalText, originalText, originalTransforms, sourcePageNumber, size.width, size.height, pageId, installedFonts, overlays]);
+  }, [viewport, inspectOriginalText, originalText, originalTransforms, sourcePageNumber, size.width, size.height, pageId, installedFonts, overlays]);
 
   useEffect(() => {
     if (!paragraphRequest) return;
@@ -356,6 +351,15 @@ export default function PdfPage({
     && Math.abs(viewport.height - size.height * scale) < 1 ? viewport : null;
   const width = activeViewport?.width ?? size.width * scale;
   const height = activeViewport?.height ?? size.height * scale;
+  // Keep selected text available for copy while off-screen canvases are released.
+  const selectionViewport = commentsActive && reviewViewport &&
+    Math.abs(reviewViewport.width-width)<1 && Math.abs(reviewViewport.height-height)<1
+    ? reviewViewport : near && ready ? activeViewport : null;
+  const range = useTextRange(pageNumber,activeViewport,inspectOriginalText && !moveOnly && !paragraphDraft && !editingOriginal,()=>onSelectEditObjects([]));
+  const blocksByIndex = new Map<number, Paragraph>();
+  const grouped = paragraphBlocks.filter(block => block.sources.length + (block.overlayIds?.length ?? 0) > 1);
+  for (const block of paragraphBlocks) for (const item of block.sources) blocksByIndex.set(item.index,block);
+  const groupedIndices = new Set(grouped.flatMap(block=>block.sources.map(item=>item.index)));
   const selectionCandidates:SelectionCandidate[]=[];
   if(activeViewport){
     const addNative=(index:number,box:number[],text?:string)=>{const a=activeViewport.convertToViewportPoint(box[0],box[1]),b=activeViewport.convertToViewportPoint(box[2],box[3]);selectionCandidates.push({selection:{kind:'native',pageId,pageIndex:sourcePageNumber-1,index,box,...(text!==undefined?{text}:{})},x:Math.min(a[0],b[0]),y:Math.min(a[1],b[1]),width:Math.abs(b[0]-a[0]),height:Math.abs(b[1]-a[1])});};
@@ -366,10 +370,46 @@ export default function PdfPage({
       selectionCandidates.push({selection:{kind:'overlay',id:o.id,pageId},x:o.x*width,y:o.y*height,width:o.width*width,height:o.height*height});
     }
   }
+  const blockSelection = (block: Paragraph) => {
+    const frameId = pageId + ':' + blockKey(block);
+    const items: EditSelection[] = block.sources.map(({index,box,text}) =>
+      ({kind:'native',pageId,pageIndex:sourcePageNumber-1,index,box,text,frameId}));
+    for (const id of block.overlayIds || []) items.push({kind:'overlay',id,pageId,frameId});
+    return items;
+  };
+  const moveTarget = '[data-original-object],[data-original-text-index],[data-overlay-id],.edit-selection-frame';
+  const startMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const hit = (event.target as Element).closest<HTMLElement>(moveTarget);
+    if (!hit || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (objectEditingBusy || paragraphDraft || editingOriginal) return;
+    if (hit.matches('.edit-selection-frame')) { groupDrag.down(event); return; }
+
+    const {originalTextIndex,originalObject,overlayId} = hit.dataset;
+    const block = hit.matches('.paragraph-hit') && (originalTextIndex !== undefined
+      ? blocksByIndex.get(Number(originalTextIndex))
+      : grouped.find(group => group.overlayIds?.includes(overlayId!)));
+    const items = block ? blockSelection(block) : selectionCandidates.map(c=>c.selection).filter(item =>
+      item.kind === 'overlay' ? item.id === overlayId : item.index === Number(originalObject ?? originalTextIndex));
+    if (!items.length) return;
+    const includes = (item:EditSelection, list:EditSelection[]) => list.some(other => other.pageId === item.pageId &&
+      (item.kind === 'overlay' ? other.kind === 'overlay' && other.id === item.id : other.kind === 'native' && other.index === item.index));
+    const selected = items.every(item=>includes(item,editSelection));
+    if (event.ctrlKey || event.metaKey) {
+      const rest = editSelection.filter(item=>!includes(item,items));
+      onSelectEditObjects(selected ? rest : [...rest,...items]);
+      return;
+    }
+    // Pointerdown selects the entire frame. The drag hook starts on movement
+    // and uses the updated selection, including previously selected groups.
+    if (!selected) onSelectEditObjects(items);
+    groupDrag.down(event);
+  };
   const marquee=useMarqueeSelection({enabled:near&&Boolean(activeViewport)&&editActive&&overlayTool==='select'&&!selectingLinks&&!objectEditingBusy,
     stage:stageRef,width,height,candidates:selectionCandidates,selection:editSelection,onSelect:items=>{
       onSelectEditObjects(items);
-      if(items.length===1&&items[0].kind==='native'){
+      if(!moveOnly&&items.length===1&&items[0].kind==='native'){
         const item=items[0],object=originalObjects.find(o=>item.pageId===pageId&&Number(o.id)===item.index);
         if(object)onSelectOriginalObject({pageId,pageIndex:sourcePageNumber-1,object:transformedObject(object,originalTransforms,sourcePageNumber-1)});
       }
@@ -425,8 +465,19 @@ export default function PdfPage({
 
   return <div className="page-sheet" data-page-number={pageNumber} ref={setSheet}>
     <span className="page-label">{t("Page")} {pageNumber}</span>
-    <div className={`page-stage ${placing || placingSignature ? 'is-placing' : ''}${editingOriginal ? ' is-editing-text' : ''}`} ref={stageRef} onClick={choosePoint} onClickCapture={event=>{if(!marquee.click(event))groupDrag.click(event);}} onPointerDownCapture={event=>{if(!marquee.down(event))groupDrag.down(event);}} onPointerMoveCapture={event=>{if(!marquee.move(event))groupDrag.move(event);}} onPointerUpCapture={event=>{if(!marquee.up(event))groupDrag.up(event);}} onPointerCancelCapture={()=>{if(!marquee.cancel())groupDrag.cancel();}} onLostPointerCapture={()=>marquee.cancel()}
+    <div className={`page-stage ${commentsActive ? 'review-page' : ''} ${moveOnly ? 'move-only' : editActive ? 'edit-select' : ''} ${placing || placingSignature ? 'is-placing' : ''}${editingOriginal ? ' is-editing-text' : ''}`} ref={stageRef} onClick={choosePoint} onClickCapture={event=>{if(moveOnly && (event.target as Element).closest(moveTarget)){event.preventDefault();event.stopPropagation();return;}if(range.suppress.current){event.stopPropagation();return;}marquee.click(event);}} onPointerDownCapture={event=>{
+        if (marquee.down(event)) return;
+        if (moveOnly) { startMove(event); return; }
+        const hit=(event.target as Element).closest<HTMLElement>('.paragraph-hit,.text-frame-interior');
+        if (!hit) return;
+        const index=hit.closest('[data-original-text-index]')?.getAttribute('data-original-text-index');
+        const id=hit.closest('[data-overlay-id]')?.getAttribute('data-overlay-id');
+        const block=index!=null ? blocksByIndex.get(Number(index)) : id ?
+          paragraphBlocks.find(block=>block.overlayIds?.includes(id)) ?? {overlayIds:[id]} : undefined;
+        if(block) range.begin(event,block);
+      }} onPointerMoveCapture={event=>{if(!marquee.move(event))groupDrag.move(event);}} onPointerUpCapture={event=>{if(!marquee.up(event))groupDrag.up(event);}} onPointerCancelCapture={()=>{if(!marquee.cancel())groupDrag.cancel();}} onLostPointerCapture={()=>marquee.cancel()}
       onContextMenuCapture={event => {
+        if(moveOnly && (event.target as Element).closest(moveTarget)){event.preventDefault();event.stopPropagation();return;}
         if(groupDrag.context(event))return;
         if (!editActive || (event.target as Element).closest('[data-original-object], .original-object-frame, [data-overlay-kind="image"], .editable-signature')) return;
         const selection = selectedPdfText();
@@ -441,54 +492,73 @@ export default function PdfPage({
       <div ref={livePreview.element} className="original-drag-preview" aria-hidden="true" />
       {activeViewport && <OriginalObjectLayer enabled={near && editActive && overlayTool === 'select' && !selectingLinks} busy={objectEditingBusy}
         getSourceBytes={getSourceBytes} pageId={pageId} pageIndex={sourcePageNumber-1} viewport={activeViewport}
-        selections={editSelection} onObjectsChange={setOriginalObjects} selection={originalObjectSelection} onSelect={onSelectOriginalObject} onChange={onEditOriginalObject} onError={onError} livePreview={livePreview} transforms={originalTransforms} />}
+        selections={editSelection} onObjectsChange={setOriginalObjects} selection={moveOnly ? null : originalObjectSelection} onSelect={onSelectOriginalObject} onChange={onEditOriginalObject} onError={onError} livePreview={livePreview} transforms={originalTransforms} />}
       {inspectOriginalText && activeViewport && <div className="original-text-layer" aria-label={t("Original PDF text")}>
-        {paragraphMode ? paragraphBlocks.map(block => {
+        {range.visual}
+        {grouped.map(block => {
           const frame = block.object;
-          return <button key={blockKey(block)} className="paragraph-hit" type="button"
-            aria-label={t("Edit paragraph: {0}", frame.text)} title={t("Edit this text block")} aria-busy={preparingParagraph === blockKey(block)}
-            style={{left:frame.x*width, top:frame.y*height, width:frame.width*width, height:frame.height*height}}
-            onPointerEnter={() => {const last=block.sources.at(-1); if (last && !paragraphDraft && !objectEditingBusy) livePreview.warmScene(last.index,withoutParagraph(block));}}
-            onPointerLeave={livePreview.stopWarming} disabled={objectEditingBusy || Boolean(paragraphDraft)}
-            onClick={event => {
+          const items = blockSelection(block);
+          const frameId = items[0].frameId;
+          const selected = items.every(item=>editSelection.some(s=>s.pageId===pageId && (s.kind==='native'
+            ? item.kind==='native' && item.index===s.index : item.kind==='overlay' && item.id===s.id)));
+          // Include descenders and diacritics outside the nominal font height.
+          const ys = block.sources.flatMap(({box}) => [activeViewport.convertToViewportPoint(box[0],box[1])[1],
+            activeViewport.convertToViewportPoint(box[2],box[3])[1]]);
+          const top = Math.min(frame.y*height,...ys);
+          const bottom = Math.max((frame.y+frame.height)*height,...ys);
+          return <button key={frameId} className="paragraph-hit" type="button" data-original-text-index={block.sources[0]?.index}
+            data-overlay-id={!block.sources.length ? block.overlayIds?.[0] : undefined}
+            aria-label={t("Edit paragraph: {0}", frame.text)} aria-pressed={selected} aria-busy={preparingParagraph === blockKey(block)}
+            style={{left:frame.x*width,top,width:frame.width*width,height:bottom-top}}
+            disabled={objectEditingBusy || Boolean(paragraphDraft)}
+            onPointerDown={e=>{e.stopPropagation();e.preventDefault();}}
+            onClick={event=>{
               event.stopPropagation();
-              void beginParagraph(block, event.detail ? {x:event.clientX,y:event.clientY} : undefined);
+              if (range.suppress.current) return;
+              if (event.ctrlKey || event.metaKey) {
+                const bounds = stageRef.current!.getBoundingClientRect();
+                const [x,y] = activeViewport.convertToPdfPoint(event.clientX-bounds.left,event.clientY-bounds.top);
+                const distance = (item:EditSelection) => {
+                  if (item.kind !== 'native') return Infinity;
+                  const [l,b,r,t] = item.box;
+                  return Math.hypot(Math.max(0,l-x,x-r),Math.max(0,b-y,y-t));
+                };
+                const nearest = items.reduce((a,b)=>distance(a)<=distance(b)?a:b);
+                onSelectNativeText({...nearest,frameId:undefined},true);
+              } else if (event.detail === 1) {
+                window.getSelection()?.removeAllRanges();
+                onSelectEditObjects(items);
+              } else {
+                onSelectEditObjects([]);
+                void beginParagraph(block,event.detail ? {x:event.clientX,y:event.clientY} : undefined);
+              }
             }} />;
-        }) : originalText.filter(original=>!isOriginalDeleted(originalTransforms,sourcePageNumber-1,original.index)).map((original) => {
+        })}
+        {editSelection.map(item=>{
+          if(item.pageId!==pageId || item.kind!=='native' || !groupedIndices.has(item.index) || item.frameId) return null;
+          const [a,b]=activeViewport.convertToViewportPoint(item.box[0],item.box[1]);
+          const [c,d]=activeViewport.convertToViewportPoint(item.box[2],item.box[3]);
+          return <span key={item.index} className="selected-text-fragment" style={{left:Math.min(a,c),top:Math.min(b,d),width:Math.abs(c-a),height:Math.abs(d-b)}}/>;
+        })}
+        {originalText.filter(original=>!groupedIndices.has(original.index) && !isOriginalDeleted(originalTransforms,sourcePageNumber-1,original.index)).map((original) => {
           const object = transformedText(original, originalTransforms, sourcePageNumber - 1);
           const a = activeViewport.convertToViewportPoint(object.box[0], object.box[1]);
           const b = activeViewport.convertToViewportPoint(object.box[2], object.box[3]);
-          const offset = originalDrag?.index === object.index ? originalDrag : null;
-          const left = Math.min(a[0], b[0]) + (offset?.dx || 0); const top = Math.min(a[1], b[1]) + (offset?.dy || 0);
+          const left = Math.min(a[0], b[0]), top = Math.min(a[1], b[1]);
           const boxWidth = Math.max(12, Math.abs(a[0] - b[0])); const boxHeight = Math.max(12, Math.abs(a[1] - b[1]));
           return <svg key={object.index} data-original-text-index={object.index} className={`original-text-frames${editingOriginal?.index === object.index ? ' is-editing' : ''}`} width={width} height={height}
-            aria-label={t("Original text frame: {0}", object.text)} onPointerEnter={()=>{if(!objectEditingBusy)livePreview.warm(object.index);}}>
-            <TextFrame x={left} y={top} width={boxWidth} height={boxHeight} selected={editingOriginal?.index === object.index || offset !== null || editSelection.some(s => s.kind === 'native' && s.pageId === pageId && s.index === object.index)}
-              onInteriorClick={(event) => { event.stopPropagation(); if (event.ctrlKey || event.metaKey) { onSelectNativeText({kind:'native',pageId,pageIndex:sourcePageNumber-1,index:object.index,box:object.box,text:object.text},true); return; } const next = { ...object, value: object.text, fontChoice: 'original' as const };
+            aria-label={t("Original text frame: {0}", object.text)}>
+            <TextFrame native x={left} y={top} width={boxWidth} height={boxHeight} selected={editingOriginal?.index === object.index || editSelection.some(s => s.kind === 'native' && s.pageId === pageId && s.index === object.index)}
+              onInteriorClick={(event) => { event.stopPropagation(); if (range.suppress.current || objectEditingBusy) return; if (event.detail === 1 || event.ctrlKey || event.metaKey) { onSelectNativeText({kind:'native',pageId,pageIndex:sourcePageNumber-1,index:object.index,box:object.box,text:object.text},event.ctrlKey || event.metaKey); return; }
+                onSelectEditObjects([]);
+                const next = { ...object, value: object.text, fontChoice: 'original' as const };
                 editingOriginalRef.current = next; setEditingOriginal(next);
                 onFontEditChange({ pageId, index: object.index, fontName: object.fontName, choice: 'original',
                   fontSize: object.fontSize * Math.hypot(object.matrix[0], object.matrix[1]),
                   color: '#' + object.color.slice(0, 3).map((value) => value.toString(16).padStart(2, '0')).join('') }); }}
               onBorderPointerDown={(event) => { event.stopPropagation(); if (event.button !== 0 || objectEditingBusy) return;
                 onSelectNativeText({kind:'native',pageId,pageIndex:sourcePageNumber-1,index:object.index,box:object.box,text:object.text},event.ctrlKey || event.metaKey);
-                if(event.ctrlKey || event.metaKey)return;
-                const box = { x: Math.min(a[0],b[0]), y: Math.min(a[1],b[1]), width: Math.max(1,Math.abs(a[0]-b[0])), height: Math.max(1,Math.abs(a[1]-b[1])) };
-                originalDragRef.current = { index: object.index, text: object.text, startX: event.clientX, startY: event.clientY, box };
-                livePreview.begin(object.index,box);
-                event.currentTarget.setPointerCapture(event.pointerId); }}
-              onBorderPointerMove={(event) => { const drag = originalDragRef.current;
-                if (drag?.index === object.index) {
-                  const dx=event.clientX-drag.startX,dy=event.clientY-drag.startY;
-                  setOriginalDrag({ index: object.index, dx, dy });
-                  livePreview.update({...drag.box,x:drag.box.x+dx,y:drag.box.y+dy});
-                } }}
-              onBorderPointerUp={(event) => { const drag = originalDragRef.current; originalDragRef.current = null; setOriginalDrag(null);
-                if (!drag || drag.index !== object.index || !activeViewport) return;
-                const dx = event.clientX - drag.startX, dy = event.clientY - drag.startY;
-                if (Math.hypot(dx, dy) < 2) { livePreview.cancel(); return; }
-                const p0 = activeViewport.convertToPdfPoint(0, 0), p1 = activeViewport.convertToPdfPoint(dx, dy);
-                void livePreview.finish(()=>onMoveOriginalText(sourcePageNumber - 1, object.index, object.text, p1[0] - p0[0], p1[1] - p0[1])); }}
-              onBorderPointerCancel={() => { originalDragRef.current = null; setOriginalDrag(null); livePreview.cancel(); }} />
+              }} />
           </svg>;
         })}
         {editingOriginal && <OriginalTextEditor edit={editingOriginal} viewport={activeViewport} canvas={canvasRef.current} fonts={installedFonts}
@@ -504,17 +574,17 @@ export default function PdfPage({
         fontCommand={fontCommand} onFontEditChange={onFontEditChange}
         color={overlayColor} lineWidth={overlayLineWidth} drawStyle={drawStyle} image={overlayImage} blockMembers={paragraphBlocks.flatMap(block=>block.overlayIds || [])}
         objects={paragraphDraft?.overlayIds ? overlays.filter(item=>!paragraphDraft.overlayIds!.includes(item.id)) : overlays}
-        selectedIds={editSelection.filter(s=>s.kind==='overlay').map(s=>s.id)} selectedId={selectedOverlayId} onAdd={onAddOverlay} onUpdate={onUpdateOverlay} onDelete={onDeleteOverlay} onSelect={onSelectOverlay} />}
+        selectedIds={editSelection.filter(s=>s.kind==='overlay').map(s=>s.id)} selectedId={moveOnly ? null : selectedOverlayId} onAdd={onAddOverlay} onUpdate={onUpdateOverlay} onDelete={onDeleteOverlay} onSelect={onSelectOverlay} />}
       {groupDrag.frame}{groupDrag.popup}{marquee.visual}
       {near && !ready && <span className="page-rendering">{t("Rendering page")} {pageNumber}…</span>}
       {activeViewport && comments.filter(comment => markupKind(comment.kind) && comment.quadPoints?.length).map(comment =>
-        <CommentMarkup key={`markup-${comment.id}`} comment={comment} viewport={activeViewport} selected={selectedId === comment.id}
+        <CommentMarkup key={`markup-${comment.id}`} comment={comment} viewport={activeViewport}
           onSelect={() => onSelectComment(comment.id)} />)}
       {near && ready && activeViewport && searchHits && <SearchHighlights pdf={document} sourcePage={sourcePageNumber}
         viewport={activeViewport} hits={searchHits} active={searchActive} overlayText={searchOverlayText} reveal={onRevealFind}/>}
-      {near && ready && activeViewport && (commentsActive || selectingLinks) && !placing && <PdfTextSelection pdf={document} sourcePage={sourcePageNumber} page={pageNumber}
-        viewport={activeViewport} marking={markingText} inserting={insertingText} onMark={onMark} onError={onError} onClickMarkup={(x, y) => {
-          const comment = markupAtPoint(comments, activeViewport, x, y);
+      {selectionViewport && (commentsActive || selectingLinks) && !placing && <PdfTextSelection pdf={document} sourcePage={sourcePageNumber} page={pageNumber}
+        viewport={selectionViewport} retain={retainReview} reviewing={commentsActive} getSourceBytes={getSourceBytes} marking={markingText} inserting={insertingText} onMark={onMark} onError={onError} onClickMarkup={(x, y) => {
+          const comment = markupAtPoint(comments, selectionViewport, x, y);
           if (comment) onSelectComment(comment.id);
           return Boolean(comment);
         }} />}

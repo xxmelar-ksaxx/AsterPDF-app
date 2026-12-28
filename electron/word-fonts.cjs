@@ -1,7 +1,22 @@
+const { recoverFinals } = require('./word-ligatures.cjs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const fontkit = require('@pdf-lib/fontkit');
 const { normalize, extractCollectionFace } = require('./installed-fonts.cjs');
+
+// A single variable font file can provide several Office family names.
+// Measure the same instance Word selects, including its different advances.
+function officeInstance(loaded, name, wantedStyle) {
+  const { face, entry } = loaded;
+  if (!face.variationAxes?.wght) return loaded;
+  const instances = face.namedVariations;
+  const style = Object.keys(instances).find(key => normalize(entry.family + key) === normalize(name)) ||
+    (wantedStyle.bold && instances.Bold ? 'Bold' : null);
+  if (!style || style === 'Regular') return loaded;
+  const bold = style === 'Bold' || style === 'Bold Italic';
+  const family = bold || style === 'Italic' ? entry.family : entry.family + ' ' + style;
+  return { ...loaded, face: face.getVariation(style), office: { family, bold, italic: /italic|oblique/i.test(style) } };
+}
 
 function createWordFonts(catalog = []) {
   const faces = new Map(), matches = new Map(), embedded = new Map(), issues = new Set();
@@ -17,7 +32,7 @@ function createWordFonts(catalog = []) {
     })().catch(() => null));
     return faces.get(entry.id);
   };
-  async function resolve(run) {
+  async function sourceFace(run) {
     const rawName = run.font.replace(/^[A-Z]{6}\+/, '');
     const wantedStyle = styleOf(rawName);
     wantedStyle.bold ||= run.bold;
@@ -34,11 +49,21 @@ function createWordFonts(catalog = []) {
       }).filter(item => item.score).sort((a, b) => b.score - a.score);
       for (const { entry } of candidates) {
         const result = await load(entry);
-        if (result) return result;
+        if (result) {
+          try { return officeInstance(result, rawName, wantedStyle); }
+          catch { return result; }
+        }
       }
       return null;
     })());
-    let loaded = await matches.get(key);
+    return matches.get(key);
+  }
+
+  async function resolve(run) {
+    const rawName = run.font.replace(/^[A-Z]{6}\+/, '');
+    const wantedStyle = styleOf(rawName);
+    wantedStyle.bold ||= run.bold;
+    let loaded = await sourceFace(run);
     if (!loaded || !Array.from(run.text).every(character => /\s/u.test(character) || loaded.face.hasGlyphForCodePoint(character.codePointAt(0)))) {
       // Resolve and measure a real fallback, rather than writing an unavailable
       // name and leaving Word to choose an unpredictable font at open time.
@@ -79,10 +104,21 @@ function createWordFonts(catalog = []) {
       } else record[slot] = bytes;
       embedded.set(entry.family, record);
     } else issues.add(`Font "${entry.family}" cannot be embedded for editing. It must be installed on the machine opening the Word file.`);
-    return { face, family: entry.family, bold: style.bold, italic: style.italic };
+    return { face, family: entry.family, bold: style.bold, italic: style.italic, ...loaded.office };
   }
 
   return {
+    async recoverArabic(engine, pdf, page, runs, scale) {
+      for (const run of runs) {
+        if (!run.wordGlyphs?.length) continue;
+        try {
+          const source = await sourceFace(run);
+          if (source) recoverFinals(engine, pdf, page, run, source.face, scale);
+        } catch {
+          issues.add('Some Arabic ligatures could not be verified. Review the exported text.');
+        }
+      }
+    },
     async prepare(runs) {
       for (const run of runs) {
         const match = await resolve(run);
@@ -107,6 +143,7 @@ function createWordFonts(catalog = []) {
           if (scale !== requested) issues.add('Some PDF text has unusual horizontal scaling. Review those lines in Word.');
           run.word = { family: match.family, bold: match.bold, italic: match.italic, size, scale,
             advance: pen * unit * scale / 100, leftBearing: left * unit * scale / 100,
+            rightBearing: (pen - right) * unit * scale / 100,
             ascent: match.face.ascent * unit, descent: Math.abs(match.face.descent * unit),
             space: match.face.layout(' ').advanceWidth * unit * scale / 100 };
         } catch {

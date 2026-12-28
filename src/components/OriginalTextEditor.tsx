@@ -39,7 +39,9 @@ export function resolveTextFont(choice: string, pdfName: string, value: string, 
   const edit = { fontChoice: choice, fontName: pdfName, value };
   const normalize = (name: string) => name.replace(/^[A-Z]{6}\+/, '').replace(/-\d{3,}$/, '').replace(/[^a-z0-9]/gi, '').toLowerCase();
   const installed = edit.fontChoice.startsWith('system:') ? fonts.find((font) => `system:${font.id}` === edit.fontChoice)
-    : edit.fontChoice === 'original' ? fonts.find((font) => normalize(font.postscriptName) === normalize(edit.fontName)) : undefined;
+    : edit.fontChoice === 'original' ? fonts.find((font) => normalize(font.postscriptName) === normalize(edit.fontName))
+      ?? fonts.find(font => normalize(font.family) === normalize(edit.fontName).replace(/(?:thin|extralight|light|regular|book|medium|semibold|demibold|extrabold|bold|black)(?:italic|oblique)?$/, '') &&
+        /regular|normal|book/i.test(font.style)) : undefined;
   const arabic = /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff]/u.test(edit.value);
   const name = normalize(edit.fontName);
   const family = installed ? JSON.stringify(installed.family)
@@ -49,7 +51,7 @@ export function resolveTextFont(choice: string, pdfName: string, value: string, 
     : /times/i.test(edit.fontName) ? '"Times New Roman"'
     : /courier/i.test(edit.fontName) ? '"Courier New"'
     : arabic ? 'AsterNaskh' : 'Arial';
-  const styleName = installed?.style || (edit.fontChoice === 'original' ? edit.fontName : '');
+  const styleName = edit.fontChoice === 'original' ? edit.fontName : installed?.style || '';
   const fontStyle = (appearance.italic ?? /italic|oblique/i.test(styleName)) ? 'italic' : 'normal';
   const fontWeight = appearance.bold !== undefined ? appearance.bold ? 700 : 400 : /bold/i.test(styleName) ? 700 : /light/i.test(styleName) ? 300 : /medium/i.test(styleName) ? 500 : 400;
   return { family, fontStyle, fontWeight, arabic };

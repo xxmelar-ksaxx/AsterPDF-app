@@ -36,6 +36,8 @@ export function joinParagraphFrames(native:Paragraph[], overlays:OverlayObject[]
         above.object = {...prev, x:left, width:Math.max(prev.x+prev.width,next.x+next.width)-left,
           height:next.y+next.height-prev.y, text:prev.text+'\n'+next.text,
           paragraphGap:next.paragraphGap ?? prev.paragraphGap ?? Math.max(0,Math.round(gap*100)/100),breakSpacing:undefined};
+        above.rows = [...(above.rows ?? []), ...(frame.rows ?? [])];
+        above.rtl ??= frame.rtl;
         above.sources = [...above.sources,...frame.sources];
         above.overlayIds = [...(above.overlayIds||[]),...(frame.overlayIds||[])];
         continue;

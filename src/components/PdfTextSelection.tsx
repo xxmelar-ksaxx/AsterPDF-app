@@ -1,69 +1,152 @@
+import type { OriginalPdfText } from '../types';
+import { reviewPage } from './review-text';
+import type { TextRect } from '../pdf/text-range';
+import { selectedTextRange } from './useTextRange';
 import { t } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { TextLayer, type PDFDocumentProxy, type PageViewport } from 'pdfjs-dist';
 import type { TextMarkupSelection } from '../pdf/comments';
 
-const layers = new Map<HTMLElement, { page: number; viewport: PageViewport }>();
-const previewName = 'pdf-markup-drag';
+type Layer = {retain:(viewport:PageViewport|null)=>void;originals:OriginalPdfText[];page:number; viewport:PageViewport; preview:(rects:TextRect[])=>void};
+const layers = new Map<HTMLElement,Layer>();
+// Cache only recent visible Arabic pages. The weak key lets a closed PDF go.
+const reviewGlyphs = new WeakMap<Uint8Array,Map<number,Promise<OriginalPdfText[]>>>();
+function arabicGlyphs(bytes:Uint8Array,page:number) {
+  let cache=reviewGlyphs.get(bytes);
+  if (!cache) { cache=new Map(); reviewGlyphs.set(bytes,cache); }
+  let result=cache.get(page);
+  if (!result) {
+    if(cache.size>=8) cache.delete(cache.keys().next().value!);
+    result=window.aster.listOriginalText(bytes,page).then(objects=>
+      objects.filter(o=>o.spans?.length && /\p{Script=Arabic}/u.test(o.text))).catch(()=>[]);
+    cache.set(page,result);
+  }
+  return result;
+}
+let reviewSelection: TextMarkupSelection[] = [];
+const painted = new Set<Layer>();
 
-// PDF text runs can be stored in a different order from their positions on the page.
-// Measure visible characters so a drag cannot include intervening DOM siblings.
-function markupDrag(startX: number, startY: number) {
-  const candidates = Array.from(layers, ([layer, entry]) => ({
-    layer, ...entry, spans: Array.from(layer.querySelectorAll<HTMLSpanElement>('span[role="presentation"]')),
-  }));
-  const cache = new Map<HTMLElement, { range: Range; x: number; y: number }[]>();
-  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  return (x: number, y: number) => {
-    const preview = new Highlight();
-    const selections: TextMarkupSelection[] = [];
-    const left = Math.min(startX, x), right = Math.max(startX, x);
-    const top = Math.min(startY, y), bottom = Math.max(startY, y);
-    for (const { layer, spans, viewport, page } of candidates) {
-      const origin = layer.parentElement!.getBoundingClientRect();
-      const quadPoints: number[] = [], words: string[] = [];
-      for (const span of spans) {
-        const box = span.getBoundingClientRect();
-        if (box.right < left || box.left > right || box.bottom < top || box.top > bottom) continue;
-        const node = span.firstChild;
-        if (!(node instanceof Text)) continue;
-        let glyphs = cache.get(span);
-        if (!glyphs) {
-          glyphs = Array.from(segmenter.segment(node.data), ({ index, segment }) => {
-            const range = document.createRange();
-            range.setStart(node, index); range.setEnd(node, index + segment.length);
-            const rect = range.getBoundingClientRect();
-            return { range, x: rect.left + rect.width / 2 - box.left, y: rect.top + rect.height / 2 - box.top };
-          });
-          cache.set(span, glyphs);
-        }
-        let run: Range | undefined;
-        const flush = () => {
-          if (!run) return;
-          preview.add(run);
-          words.push(run.toString());
-          for (const rect of run.getClientRects()) {
-            if (!rect.width || !rect.height) continue;
-            for (const [cx, cy] of [[rect.left, rect.top], [rect.right, rect.top], [rect.left, rect.bottom], [rect.right, rect.bottom]])
-              quadPoints.push(...viewport.convertToPdfPoint(cx - origin.left, cy - origin.top));
-          }
-          run = undefined;
-        };
-        for (const glyph of glyphs) {
-          const cx = box.left + glyph.x, cy = box.top + glyph.y;
-          // A horizontal stroke anywhere inside a line can select its characters.
-          const inset = Math.min(box.height * .4, Math.max(0, box.height / 2 - 1));
-          if (cx < left || cx > right || cy + inset < top || cy - inset > bottom) { flush(); continue; }
-          run ??= glyph.range.cloneRange();
-          run.setEnd(node, glyph.range.endOffset);
-        }
-        flush();
+function clearReview() {
+  reviewSelection=[];
+  for (const layer of painted) { layer.preview([]); layer.retain(null); }
+  painted.clear();
+}
+
+function reviewDrag(source:HTMLElement, x:number, y:number) {
+  const origin=source.parentElement!.getBoundingClientRect();
+  const start={x:x-origin.left,y:y-origin.top};
+  const anchor=layers.get(source)!;
+  const fixed=new Map<Layer,TextMarkupSelection>();
+  let reverse=false;
+  const cache=new Map<HTMLElement,ReturnType<typeof reviewPage>>();
+  return (clientX:number,clientY:number,word=false)=>{
+    const selections:TextMarkupSelection[]=[];
+    const previous=new Set(painted);
+    const anchorY=source.parentElement!.getBoundingClientRect().top+start.y;
+    const backwards=clientY<anchorY;
+    if (backwards!==reverse) fixed.delete(anchor);
+    reverse=backwards;
+    for(const [container,layer] of layers) {
+      const {viewport}=layer;
+      const box=container.parentElement!.getBoundingClientRect();
+      if (box.bottom<Math.min(anchorY,clientY) || box.top>Math.max(anchorY,clientY)) continue;
+      const end=clientY>=box.top && clientY<=box.bottom ? {x:clientX-box.left,y:clientY-box.top} : null;
+      const saved=fixed.get(layer);
+      if (!end && saved && painted.has(layer)) {
+        selections.push(saved);
+        previous.delete(layer);
+        continue;
       }
-      if (quadPoints.length) selections.push({ page, text: words.join(' '), quadPoints });
+      fixed.delete(layer);
+      let select=cache.get(container);
+      if (!select) { select=reviewPage(container,viewport,layer.originals); cache.set(container,select); }
+      const result=container===source
+        ? backwards && !end ? select(null,start) : select(start,end,word)
+        : backwards ? select(end,null) : select(null,end);
+      if (!result?.text) continue;
+      const rects=result.rects.map(r=>({left:Math.max(0,r.left),right:Math.min(viewport.width,r.right),
+        top:Math.max(0,r.top),bottom:Math.min(viewport.height,r.bottom)})).filter(r=>r.right>r.left && r.bottom>r.top);
+      if (!rects.length) continue;
+      layer.preview(rects);
+      if (!painted.has(layer)) layer.retain(viewport);
+      painted.add(layer);
+      previous.delete(layer);
+      const quadPoints=rects.flatMap(({left,right,top,bottom})=>
+        [top,bottom].flatMap(cy=>[left,right].flatMap(cx=>viewport.convertToPdfPoint(cx,cy))));
+      const selection={page:layer.page,text:result.text,quadPoints};
+      if (!end) fixed.set(layer,selection);
+      selections.push(selection);
     }
-    CSS.highlights.set(previewName, preview);
-    return selections;
+    for (const layer of previous) {
+      layer.preview([]);
+      fixed.delete(layer);
+      if (layer!==anchor) { painted.delete(layer); layer.retain(null); }
+    }
+    return selections.sort((a,b)=>a.page-b.page);
   };
+}
+
+// Pointer capture keeps events on the starting page. Re-evaluate the
+// endpoint after wheel scrolling and when another text layer becomes ready.
+function beginReview(source:HTMLElement,x:number,y:number) {
+  const anchor=layers.get(source)!;
+  const select=reviewDrag(source,x,y);
+  const viewer=source.closest<HTMLElement>('.viewer-scroll');
+  const initialScroll=viewer?.scrollTop ?? 0;
+  let frame=0, moved=false;
+  let clientX=x,clientY=y;
+  anchor.retain(anchor.viewport);
+  painted.add(anchor);
+  const refresh=()=>{
+    if (!moved && viewer && Math.abs(viewer.scrollTop-initialScroll)>=2) moved=true;
+    if (moved && source.isConnected) select(clientX,clientY);
+  };
+  const tick=()=>{
+    frame=0;
+    if (!viewer || !moved) return;
+    const box=viewer.getBoundingClientRect();
+    const distance=clientY-Math.max(box.top+32,Math.min(box.bottom-32,clientY));
+    if (!distance) return;
+    const before=viewer.scrollTop;
+    viewer.scrollTop+=Math.sign(distance)*Math.min(32,Math.ceil(Math.abs(distance)*.65));
+    if (before!==viewer.scrollTop) frame=requestAnimationFrame(tick);
+  };
+  viewer?.addEventListener('scroll',refresh);
+  viewer?.addEventListener('reviewready',refresh);
+  const stop=()=>{
+    cancelAnimationFrame(frame);
+    viewer?.removeEventListener('scroll',refresh);
+    viewer?.removeEventListener('reviewready',refresh);
+  };
+  return {
+    move(px:number,py:number) {
+      clientX=px;
+      clientY=py;
+      moved ||= Math.hypot(px-x,py-y)>=2;
+      refresh();
+      if (moved && !frame) frame=requestAnimationFrame(tick);
+      return moved;
+    },
+    finish(px:number,py:number) {
+      stop();
+      const result=moved ? select(px,py) : [];
+      if (!result.some(s=>s.page===anchor.page)) { painted.delete(anchor); anchor.retain(null); }
+      return {moved,result};
+    },
+    cancel(){ stop(); clearReview(); }
+  };
+}
+
+function onReviewPointer(event:PointerEvent) {
+  if(event.button===0 && !(event.target as Element).closest('.markup-tool')) clearReview();
+}
+function onReviewCopy(event:ClipboardEvent) {
+  if(!reviewSelection.length || !event.clipboardData || (event.target as Element)?.closest?.('textarea,input,[contenteditable]')) return;
+  event.preventDefault();
+  event.clipboardData.setData('text/plain',reviewSelection.map(s=>s.text).join('\n'));
+}
+function onReviewKey(event:KeyboardEvent) {
+  if(event.key==='Escape' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='a')) clearReview();
 }
 const pages = new Map<HTMLElement, { page: number; viewport: PageViewport }>();
 export function registerSelectionPage(stage: HTMLElement, page: number, viewport: PageViewport) {
@@ -113,6 +196,9 @@ function selectedEditorText(): TextMarkupSelection[] {
 export function selectedPdfText(): TextMarkupSelection[] {
   const editor = selectedEditorText();
   if (editor.length) return editor;
+  const range = selectedTextRange();
+  if (range) return [range];
+  if (reviewSelection.length) return reviewSelection;
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return [];
   const selected = selection.getRangeAt(0);
@@ -157,21 +243,31 @@ export function selectedPdfText(): TextMarkupSelection[] {
   return result;
 }
 
-export default function PdfTextSelection({ pdf, sourcePage, page, viewport, marking, inserting, onMark, onError, onClickMarkup }: {
-  pdf: PDFDocumentProxy; sourcePage: number; page: number; viewport: PageViewport; marking: boolean; inserting: boolean;
+export default function PdfTextSelection({ pdf, sourcePage, page, viewport, retain, reviewing, getSourceBytes, marking, inserting, onMark, onError, onClickMarkup }: {
+  retain: Layer["retain"];
+  pdf: PDFDocumentProxy; sourcePage: number; page: number; viewport: PageViewport; reviewing: boolean; getSourceBytes: () => Uint8Array; marking: boolean; inserting: boolean;
   onError: (message: string) => void; onClickMarkup: (x: number, y: number) => boolean;
   onMark: (selection: TextMarkupSelection[]) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const drag = useRef<ReturnType<typeof markupDrag> | null>(null);
+  const [rects,preview]=useState<TextRect[]>([]);
+  const drag = useRef<ReturnType<typeof beginReview> | null>(null);
   const moved = useRef(false);
-  const start = useRef({ x: 0, y: 0 });
-  useEffect(() => () => { drag.current = null; CSS.highlights.delete(previewName); }, [marking, viewport]);
+  useEffect(() => {
+    if (!reviewing) return;
+    const clear = () => {
+      if (drag.current) drag.current.cancel();
+      else if (reviewSelection.some(s=>s.page===page)) clearReview();
+      drag.current=null;
+    };
+    return clear;
+  }, [reviewing,marking,inserting,viewport,page]);
   const [empty, setEmpty] = useState(false);
   useEffect(() => {
     const container = ref.current!;
     let cancelled = false;
     let layer: TextLayer | undefined;
+    let observer: IntersectionObserver | undefined;
     container.replaceChildren();
     container.style.setProperty('--total-scale-factor', String(viewport.scale));
     setEmpty(false);
@@ -182,32 +278,82 @@ export default function PdfTextSelection({ pdf, sourcePage, page, viewport, mark
       layer = new TextLayer({ textContentSource: content, container, viewport });
       await layer.render();
       if (cancelled) return;
-      setEmpty(!layer.textContentItemsStr.some(text => text.trim()));
-      layers.set(container, { page, viewport });
+      // Browser fallback fonts can be narrower than the visible PDF run.
+      // Use the original advance even for multi-character Arabic runs.
+      let index=0;
+      for (const item of content.items) {
+        if (!('str' in item)) continue;
+        const span=layer.textDivs[index++];
+        if (span && item.width>0 && !viewport.rotation && !item.transform[1])
+          span.dataset.advance=String(item.width*viewport.scale);
+      }
+      setEmpty(!layer.textContentItemsStr.some(text => text.trim()) && !container.parentElement?.querySelector('.overlay-layer tspan'));
+      if (!layers.size) {
+        window.addEventListener('pointerdown',onReviewPointer,true);
+        window.addEventListener('copy',onReviewCopy,true);
+        window.addEventListener('keydown',onReviewKey);
+      }
+      const entry:Layer={page,viewport,retain,preview,originals:[]};
+      layers.set(container,entry);
+      if (reviewing) container.dispatchEvent(new Event('reviewready',{bubbles:true}));
+      // Keep the normal reading path lightweight. Avoid sending large files
+      // through IPC, and never require edit permission just to read text.
+      if (reviewing && !viewport.rotation && layer.textContentItemsStr.some(text=>/\p{Script=Arabic}/u.test(text))) {
+        observer=new IntersectionObserver(entries=>{
+          if (cancelled || !entries.some(item=>item.isIntersecting)) return;
+          observer?.disconnect();
+          const bytes=getSourceBytes();
+          if (bytes.byteLength>64*1024*1024) return;
+          void arabicGlyphs(bytes,sourcePage-1).then(data=>{
+            if(!cancelled) entry.originals=data;
+          });
+        });
+        observer.observe(container);
+      }
     })().catch(cause => { if (!cancelled) onError(`Could not prepare text selection: ${cause instanceof Error ? cause.message : String(cause)}`); });
-    return () => { cancelled = true; layer?.cancel(); layers.delete(container); container.replaceChildren(); };
-  }, [pdf, sourcePage, page, viewport, onError]);
+    return () => {
+      cancelled=true;
+      observer?.disconnect();
+      layer?.cancel();
+      const entry=layers.get(container);
+      if (entry && painted.has(entry)) clearReview();
+      layers.delete(container);
+      if(!layers.size) {
+        window.removeEventListener('pointerdown',onReviewPointer,true);
+        window.removeEventListener('copy',onReviewCopy,true);
+        window.removeEventListener('keydown',onReviewKey);
+      }
+      container.replaceChildren();
+    };
+  }, [pdf, sourcePage, page, viewport, onError, reviewing, getSourceBytes, retain]);
   return <>
     <div ref={ref} className="pdf-selection-layer" onPointerDown={event => {
       moved.current = false;
       if (inserting) { if (event.button === 0) event.preventDefault(); return; }
-      if (!marking || event.button !== 0 || !event.isPrimary) return;
+      if (!reviewing || event.button!==0 || !event.isPrimary || !layers.has(event.currentTarget)) return;
       event.preventDefault();
       window.getSelection()?.removeAllRanges();
-      start.current = { x: event.clientX, y: event.clientY };
-      drag.current = markupDrag(event.clientX, event.clientY);
+      drag.current = beginReview(event.currentTarget,event.clientX,event.clientY);
       event.currentTarget.setPointerCapture(event.pointerId);
     }} onPointerMove={event => {
       if (!drag.current || !event.isPrimary) return;
-      moved.current ||= Math.hypot(event.clientX - start.current.x, event.clientY - start.current.y) >= 2;
-      if (moved.current) drag.current(event.clientX, event.clientY);
+      moved.current = drag.current.move(event.clientX,event.clientY);
     }} onPointerUp={event => {
       if (!drag.current || !event.isPrimary) return;
-      if (moved.current) onMark(drag.current(event.clientX, event.clientY));
-      drag.current = null;
-      CSS.highlights.delete(previewName);
+      const {moved:didDrag,result}=drag.current.finish(event.clientX,event.clientY);
+      moved.current=didDrag;
+      if (moved.current) {
+        if(marking) { clearReview(); if(result.length) onMark(result); }
+        else reviewSelection=result;
+      }
+      drag.current=null;
     }} onLostPointerCapture={() => {
-      drag.current = null; CSS.highlights.delete(previewName);
+      if (drag.current) { drag.current.cancel(); drag.current=null; }
+    }} onDoubleClick={event=>{
+      if (!reviewing || inserting || moved.current || !layers.has(event.currentTarget)) return;
+      const result=reviewDrag(event.currentTarget,event.clientX,event.clientY)(event.clientX,event.clientY,true);
+      if(marking) { clearReview(); if(result.length) onMark(result); }
+      else reviewSelection=result;
     }} onDragStart={event => event.preventDefault()} onClick={event => {
       event.stopPropagation();
       if (moved.current) return;
@@ -233,6 +379,9 @@ export default function PdfTextSelection({ pdf, sourcePage, page, viewport, mark
         onClickMarkup(event.clientX - origin.left, event.clientY - origin.top);
       }
     }} />
+    {rects.length>0 && <div className="review-selection" aria-hidden="true">
+      {rects.map(({left,top,right,bottom},index)=><span key={index} style={{left,top,width:right-left,height:bottom-top}}/>)}
+    </div>}
     {empty && marking && <span className="markup-no-text" role="status">{t("No selectable text on this page")}</span>}
   </>;
 }

@@ -33,7 +33,7 @@ async function main() {
     const originalFrame = (text) => window.locator(`svg[aria-label=${JSON.stringify(`Original text frame: ${text}`)}]`);
     const original = originalFrame('Synthetic page 1').locator('.text-frame-interior');
     await original.waitFor();
-    await original.click();
+    await original.dblclick();
     const originalInput = window.locator('.original-text-editable');
     const shortcut = process.platform === 'darwin' ? 'Meta' : 'Control';
     await originalInput.press('End');
@@ -48,7 +48,7 @@ async function main() {
     await window.waitForFunction(() => document.querySelector('.original-text-editable')?.textContent === 'Synthetic page 1x');
     await originalInput.fill('Cancelled content');
     await originalInput.press('Escape');
-    await original.click();
+    await original.dblclick();
     await originalInput.fill('Replaced original');
     await originalInput.press('Enter');
     await originalFrame('Replaced original').waitFor();
@@ -56,7 +56,7 @@ async function main() {
     await original.waitFor();
     await window.getByRole('button', { name: 'Redo edit' }).click();
     await originalFrame('Replaced original').waitFor();
-    await originalFrame('Replaced original').locator('.text-frame-interior').click();
+    await originalFrame('Replaced original').locator('.text-frame-interior').dblclick();
     const colorButton = window.getByRole('button', { name: 'Text and drawing color' });
     if (await colorButton.getAttribute('title') !== 'Color #000000') throw Error('Toolbar did not read original text color');
     await colorButton.click();
@@ -88,7 +88,7 @@ async function main() {
     await hex.press('Escape');
     await stage.click({ position: { x: 20, y: 20 } });
     await originalFrame('Replaced original').waitFor();
-    await originalFrame('Replaced original').locator('.text-frame-interior').click();
+    await originalFrame('Replaced original').locator('.text-frame-interior').dblclick();
     if (await colorButton.getAttribute('title') !== 'Color #c13752') throw Error('Committed original color did not persist');
     await originalInput.press('Escape');
     const drag = async (x1, y1, x2, y2) => {
@@ -166,6 +166,7 @@ async function main() {
     const addedFrame = window.locator('.page-sheet').first().locator('[data-overlay-kind="text"] .text-frame');
     await addedFrame.locator('.text-frame-border').first().dblclick();
     if (await inlineText.count()) throw Error('Double-clicking the move border opened the text editor');
+    await window.keyboard.press('m');
     const beforeAddedMove = await addedFrame.locator('.text-frame-outline').boundingBox();
     const addedBorder = await addedFrame.locator('.text-frame-border').first().boundingBox();
     if (!beforeAddedMove || !addedBorder) throw Error('Added text frame border is missing');
@@ -196,6 +197,7 @@ async function main() {
       const rect = document.querySelector('[data-overlay-kind="text"] .text-frame-outline')?.getBoundingClientRect();
       return rect && rect.left > left + 15;
     }, secondStart.x);
+    await window.keyboard.press('v');
     await stage.evaluate((element) => {
       const dataTransfer = new DataTransfer();
       dataTransfer.setData('text/plain', 'Inline changed');
@@ -232,11 +234,12 @@ async function main() {
     if (await window.locator('.page-sheet').first().locator('[data-overlay-kind="image"]').count() !== 1)
       throw Error(`Image overlay was not added: ${await window.locator('.error-banner').allTextContents()}`);
     if (await ghost.count()) throw Error('Image preview remained after placement');
-    if (!(await window.getByRole('button', { name: 'Select objects' }).getAttribute('class'))?.includes('active')) throw Error('Image was not ready to move immediately after placement');
+    if (!(await window.getByRole('button', { name: 'Select objects' }).getAttribute('class'))?.includes('active')) throw Error('Select was not active after image placement');
     const insertedImage = window.locator('.page-sheet').first().locator('[data-overlay-kind="image"]');
     const imageShape = insertedImage.locator('image');
     const placedBox = await imageShape.evaluate((element) => ['x', 'y', 'width', 'height'].map((key) => Number(element.getAttribute(key))));
     if (placedBox.some((value, index) => Math.abs(value - ghostBox[index]) > .01)) throw Error('Placed image differs from the preview');
+    await window.keyboard.press('m');
     const initialX = Number(await imageShape.getAttribute('x'));
     const imageBox = await insertedImage.boundingBox();
     if (!imageBox) throw Error('Inserted image has no bounding box');
@@ -245,6 +248,8 @@ async function main() {
     await window.mouse.move(imageBox.x + imageBox.width / 2 - 24, imageBox.y + imageBox.height / 2 - 12, { steps: 6 });
     await window.mouse.up();
     if (Number(await imageShape.getAttribute('x')) >= initialX) throw Error('Selected image did not move');
+    await window.keyboard.press('v');
+    await insertedImage.click();
     const initialWidth = Number(await imageShape.getAttribute('width'));
     const resize = insertedImage.locator('[data-resize-handle="se"]');
     const resizeBox = await resize.boundingBox();
@@ -289,6 +294,7 @@ async function main() {
     await insertedImage.waitFor({ state: 'detached' });
     await window.keyboard.press(`${shortcut}+z`);
     await insertedImage.waitFor();
+    await window.keyboard.press('m');
     const bleedPage = await stage.boundingBox();
     const bleedImage = await imageShape.boundingBox();
     await window.mouse.move(bleedImage.x + bleedImage.width / 2, bleedImage.y + bleedImage.height / 2);
@@ -297,6 +303,8 @@ async function main() {
     await window.mouse.up();
     const bleedX = Number(await imageShape.getAttribute('x'));
     if (bleedX >= -bleedImage.width / 2 - 20) throw Error('Image movement was clamped at the page edge');
+    await window.keyboard.press('v');
+    await window.mouse.click(bleedPage.x+8,bleedImage.y+bleedImage.height/2);
     const bleedHandle = await insertedImage.locator('[data-resize-handle="se"]').boundingBox();
     await window.mouse.move(bleedHandle.x + bleedHandle.width / 2, bleedHandle.y + bleedHandle.height / 2);
     await window.mouse.down();
@@ -306,7 +314,7 @@ async function main() {
     await window.keyboard.press(`${shortcut}+z`);
     await window.waitForFunction((expected) => Math.abs(Number(document.querySelector('[data-overlay-kind="image"] image')?.getAttribute('x')) - expected) < .01, bleedX);
     await window.getByRole('button', { name: 'Zoom in' }).click();
-    await originalFrame('Replaced original').locator('.text-frame-interior').click();
+    await originalFrame('Replaced original').locator('.text-frame-interior').dblclick();
     await originalInput.fill('Zoom changed');
     await originalInput.press('Enter');
     await originalFrame('Zoom changed').waitFor();
@@ -340,7 +348,7 @@ async function main() {
     await window.waitForFunction(() => document.querySelectorAll('.page-sheet:first-child .overlay-object').length === 4);
     if (Number(await window.locator('[data-overlay-kind="image"] image').getAttribute('x')) >= 0) throw Error('Reopening moved the off-page image back inside the page');
     await window.getByRole('button', { name: 'Edit', exact: true }).click();
-    await originalFrame('Zoom changed').locator('.text-frame-interior').click();
+    await originalFrame('Zoom changed').locator('.text-frame-interior').dblclick();
     if (await colorButton.getAttribute('title') !== 'Color #c13752') throw Error('Reopened original text lost its color');
     if (await window.locator('[data-overlay-kind="text"] text').getAttribute('fill') !== '#3387c7') throw Error('Reopened added text lost its color');
     await originalInput.fill('After reopen');

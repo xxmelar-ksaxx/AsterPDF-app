@@ -35,7 +35,7 @@ export default function OriginalObjectLayer({enabled,busy,getSourceBytes,pageId,
   const [menu,setMenu]=useState<{x:number;y:number;object:OriginalPdfObject}|null>(null);
   const input=useRef<HTMLInputElement>(null);
   const replacement=useRef<OriginalPdfObject|null>(null);
-  const drag=useRef<{object:OriginalPdfObject;box:Box;next:Box;x:number;y:number;handle?:ResizeHandle}|null>(null);
+  const drag=useRef<{object:OriginalPdfObject;box:Box;next:Box;x:number;y:number;handle:ResizeHandle}|null>(null);
   const visibleObjects=objects.filter(object=>!isOriginalDeleted(transforms,pageIndex,Number(object.id))).map(object=>transformedObject(object,transforms,pageIndex));
   const selected=selection?.pageId===pageId?visibleObjects.find(object=>object.id===selection.object.id):undefined;
   const target=(object:OriginalPdfObject)=>({pageId,pageIndex,object});
@@ -63,7 +63,9 @@ export default function OriginalObjectLayer({enabled,busy,getSourceBytes,pageId,
   if(!enabled)return null;
   const begin=(event:PointerEvent<SVGElement>,object:OriginalPdfObject,handle?:ResizeHandle)=>{
     if(event.button!==0||busy)return;event.preventDefault();event.stopPropagation();window.getSelection()?.removeAllRanges();setMenu(null);
-    onSelect(target(object),event.ctrlKey||event.metaKey);if(event.ctrlKey||event.metaKey)return;const box=objectBox(object,viewport);
+    onSelect(target(object),event.ctrlKey||event.metaKey);
+    if(!handle||event.ctrlKey||event.metaKey)return;
+    const box=objectBox(object,viewport);
     livePreview.begin(Number(object.id),box);
     drag.current={object,box,next:box,x:event.clientX,y:event.clientY,handle};event.currentTarget.setPointerCapture(event.pointerId);
   };
@@ -71,7 +73,7 @@ export default function OriginalObjectLayer({enabled,busy,getSourceBytes,pageId,
     const active=drag.current;if(!active)return;
     const dx=event.clientX-active.x,dy=event.clientY-active.y;
     if(Math.hypot(dx,dy)<2&&!preview)return;
-    active.next=active.handle?resizeImage(active.box,active.handle,dx,dy,event.shiftKey):{...active.box,x:active.box.x+dx,y:active.box.y+dy};
+    active.next=resizeImage(active.box,active.handle,dx,dy,event.shiftKey);
     setPreview(active.next);
     livePreview.update(active.next);
   };
@@ -94,7 +96,7 @@ export default function OriginalObjectLayer({enabled,busy,getSourceBytes,pageId,
         const b=objectBox(object,viewport);
         return <g key={object.id} data-original-object={object.id} data-object-kind={object.kind} aria-label={t("Original {0}", label(object).toLowerCase())}
           onPointerEnter={()=>{if(!busy)livePreview.warm(Number(object.id));}} onPointerDown={event=>begin(event,object)} onContextMenu={event=>context(event,object)}>
-          <title>{object.kind==='group'?t("Grouped artwork · move and resize as one object"):label(object)}</title>
+          <title>{label(object)}</title>
           {object.shape?<path className="original-object-hit" d={object.shape} transform={`matrix(${viewport.transform.join(' ')}) matrix(${transformFor(transforms,pageIndex,Number(object.id)).join(' ')})`}
             style={{pointerEvents:object.fill?'all':'stroke'}} fill={object.fill?'transparent':'none'} stroke="transparent" strokeWidth={Math.max(object.strokeWidth,6/viewport.scale)} />:
             <rect className="original-object-hit" {...b} fill="transparent" />}

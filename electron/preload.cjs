@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('aster', {
   },
   getWorkspace: () => ipcRenderer.invoke('workspace:state'),
   copyEditObjects: payload => ipcRenderer.invoke('edit:copy', payload),
+  copyText: text => ipcRenderer.invoke('edit:copy-text', text),
   readEditClipboard: () => ipcRenderer.invoke('edit:clipboard'),
   pasteNativeObjects: (bytes, fragment, pageIndex, dx, dy) => ipcRenderer.invoke('edit:paste-native', bytes, fragment, pageIndex, dx, dy),
   workspaceAction: (action, id, value) => ipcRenderer.send('workspace:action', action, id, value),

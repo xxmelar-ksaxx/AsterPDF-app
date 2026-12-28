@@ -17,8 +17,8 @@ export function markupAtPoint(comments: PdfComment[], viewport: PageViewport, x:
   }));
 }
 
-export default function CommentMarkup({ comment, viewport, selected, onSelect }: {
-  comment: PdfComment; viewport: PageViewport; selected: boolean; onSelect: () => void;
+export default function CommentMarkup({ comment, viewport, onSelect }: {
+  comment: PdfComment; viewport: PageViewport; onSelect: () => void;
 }) {
   if (!markupKind(comment.kind)) return null;
   const color = comment.color ?? MARKUP_COLORS[comment.kind];
@@ -30,7 +30,7 @@ export default function CommentMarkup({ comment, viewport, selected, onSelect }:
         {(comment.kind === 'Highlight' || comment.kind === 'Caret') ? <polygon points={polygon} fill={color} opacity={comment.opacity ?? .35} /> :
           <line x1={ax + (cx - ax) * t} y1={ay + (cy - ay) * t} x2={bx + (dx - bx) * t} y2={by + (dy - by) * t}
             stroke={color} opacity={comment.opacity ?? 1} strokeWidth={Math.max(.7 * viewport.scale, Math.hypot(cx - ax, cy - ay) * .065)} />}
-        <polygon className="comment-markup-hit" points={polygon} fill="transparent" stroke={selected ? color : 'none'} strokeWidth="1" strokeDasharray="3 3"
+        <polygon className="comment-markup-hit" points={polygon} fill="transparent" stroke="none"
           onClick={event => { event.stopPropagation(); onSelect(); }} />
       </g>;
     })}

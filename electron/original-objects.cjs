@@ -1,6 +1,6 @@
 const { createHash, randomUUID } = require('node:crypto');
 const { PDFDocument, PDFName, PDFArray, PDFDict, PDFRawStream, decodePDFRawStream } = require('pdf-lib');
-const { engine, withDocument, objectText } = require('./original-text.cjs');
+const { engine, withDocument, objectText, pageTextCharacters } = require('./original-text.cjs');
 const { readTextGroup } = require('./shaped-text.cjs');
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 const BULLET = /^[•●○◦▪▫■□◆◇‣⁃∙·➢➤✓✔]$/u;
@@ -9,6 +9,8 @@ const bounds = points => [Math.min(...points.map(p=>p[0])),Math.min(...points.ma
 function inspect(pdfium, page) {
   const memory=pdfium.pdfium, ptr=memory.wasmExports.malloc(128), records=[];
   const textPage=pdfium.FPDFText_LoadPage(page);
+  let characters;
+  const getCharacters=()=>characters ??= pageTextCharacters(pdfium,textPage);
   const floats = (count,offset=0) => Array.from({length:count},(_,i)=>memory.getValue(ptr+offset+i*4,'float'));
   const matrix = object => pdfium.FPDFPageObj_GetMatrix(object,ptr) ? floats(6) : IDENTITY;
   const color = (object,stroke) => pdfium[stroke?'FPDFPageObj_GetStrokeColor':'FPDFPageObj_GetFillColor'](object,ptr,ptr+4,ptr+8,ptr+12)
@@ -20,7 +22,7 @@ function inspect(pdfium, page) {
     // Form XObjects retain their clipping, transparency groups and shared
     // resources. This PDFium build does not persist arbitrary child edits.
     // Expose the enclosing artwork as one editable group instead.
-    const text=type===1 && !readTextGroup(pdfium,object) ? objectText(pdfium,object,textPage).trim() : '';
+    const text=type===1 && !readTextGroup(pdfium,object) ? objectText(pdfium,object,textPage,getCharacters).trim() : '';
     if (![2,3,5].includes(type) && !(type===1 && BULLET.test(text))) return;
     if (!pdfium.FPDFPageObj_GetBounds(object,ptr,ptr+4,ptr+8,ptr+12)) return;
     const localBox=floats(4); if (!localBox.every(Number.isFinite)) return;

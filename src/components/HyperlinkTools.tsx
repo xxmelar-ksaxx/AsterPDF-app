@@ -18,7 +18,7 @@ export function HyperlinkMenu({ x, y, selection, onAdd, onSelectText, onClose }:
     style={{ left: Math.max(8, Math.min(x, window.innerWidth - 220)), top: Math.max(8, Math.min(y, window.innerHeight - 150)) }}
     onContextMenu={event => event.preventDefault()}>
     <button role="menuitem" autoFocus disabled={!selection.length} onClick={onAdd}><Link2 size={16} />{t("Add hyperlink")}</button>
-    <button role="menuitem" disabled={!selection.length} onClick={() => { void navigator.clipboard.writeText(selection.map(item => item.text).join('\n')).then(onClose).catch(() => {}); }}><Copy size={16} />{t("Copy text")}</button>
+    <button role="menuitem" disabled={!selection.length} onClick={() => { void window.aster.copyText(selection.map(item => item.text).join('\n')).then(onClose).catch(() => {}); }}><Copy size={16} />{t("Copy text")}</button>
     <button role="menuitem" onClick={onSelectText}><TextSelect size={16} />{t("Select PDF text")}</button>
   </div>;
 }

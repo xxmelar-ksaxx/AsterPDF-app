@@ -52,7 +52,10 @@
 .pdf-selection-layer>:not(.markedContent),.pdf-selection-layer .markedContent span:not(.markedContent){z-index:1;--font-height:0;--scale-x:1;--rotate:0deg;font-size:calc(var(--text-scale-factor) * var(--font-height));transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv))}
 .pdf-selection-layer .markedContent{display:contents}
 .pdf-selection-layer ::selection{color:transparent;background:#3d8bf34d}
-.pdf-selection-layer ::highlight(pdf-markup-drag){color:transparent;background:#3d8bf34d}
+.review-page .pdf-link:hover:not(:focus-visible){outline:none;background:transparent}
+.review-page :is(.text-frame-outline,.edit-selection-frame,.paragraph-hit,.original-object-frame){display:none}
+.review-selection{position:absolute;inset:0;overflow:hidden;z-index:4;pointer-events:none}
+.review-selection span{position:absolute;background:#3d8bf34d}
 .pdf-selection-layer[data-main-rotation="90"]{transform:rotate(90deg) translateY(-100%)}
 .pdf-selection-layer[data-main-rotation="180"]{transform:rotate(180deg) translate(-100%,-100%)}
 .pdf-selection-layer[data-main-rotation="270"]{transform:rotate(270deg) translateX(-100%)}
@@ -603,6 +606,14 @@ body.resizing-sidebar,body.resizing-sidebar *{cursor:col-resize!important;user-s
 .paragraph-hit[aria-busy=true]{cursor:progress}
 .paragraph-hit:hover:not(:disabled),.paragraph-hit:focus-visible{outline:1px dashed #79a84d;background:#96bc6110}
 .paragraph-hit:disabled{pointer-events:none}
+.page-stage.move-only :is(.text-frame-interior,.text-frame-border,.paragraph-hit,.original-object-hit,.overlay-object,.edit-selection-frame rect){cursor:move}
+.page-stage.edit-select :is(.text-frame-border,.original-object-hit,.overlay-layer.overlay-select .overlay-object){cursor:default}
+.page-stage.edit-select .edit-selection-frame rect{pointer-events:none;cursor:default}
+.page-stage.edit-select :is(.paragraph-hit,.text-frame-interior){cursor:var(--text-cursor)}
+.page-stage.edit-select .paragraph-hit[aria-busy=true]{cursor:progress}
+.paragraph-hit[aria-pressed=true]:hover{outline:none;background:transparent}
+.selected-text-fragment{position:absolute;pointer-events:none;outline:1px dashed #5c922c}
+.edit-text-range{position:absolute;pointer-events:none;background:#3d8bf34d}
 .paragraph-spacing>button{display:grid;place-items:center;width:32px;height:32px;border:1px solid #dce5dc;border-radius:7px;background:#fff;color:#53675b}
 .paragraph-spacing-popup{position:fixed;inset:auto;margin:0;width:234px;padding:14px;background:white;border:1px solid #dce5d6;border-radius:9px;box-shadow:0 6px 24px #24371924;color:#435342}
 .paragraph-spacing-popup label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px;font-size:12px}

@@ -43,7 +43,7 @@ async function main(){
   await doc.waitForFunction(()=>!document.querySelector('.overlay-toolbar [aria-label="Delete selected PDF object"]')?.disabled);
   const bullet=doc.locator('[data-object-kind="bullet"]');await bullet.click();await doc.keyboard.press('Delete');await bullet.waitFor({state:'hidden'});
   await doc.keyboard.press('Control+z');await bullet.waitFor();
-  await doc.locator('svg[aria-label="Original text frame: Keep text editable"] .text-frame-interior').click();
+  await doc.locator('svg[aria-label="Original text frame: Keep text editable"] .text-frame-interior').dblclick();
   const editor=doc.getByRole('textbox',{name:'Edit original PDF text',exact:true});await editor.waitFor();
   await editor.press('Escape');await editor.waitFor({state:'hidden'});
   await doc.getByRole('button',{name:'Comments',exact:true}).click();assert.equal(await doc.locator('[data-original-object]').count(),0,'Original objects cannot be moved in other features');

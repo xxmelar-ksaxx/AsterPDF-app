@@ -5,14 +5,13 @@ type Props = {
   selected?: boolean;
   onInteriorClick: (event: MouseEvent<SVGRectElement>) => void;
   onBorderPointerDown: (event: PointerEvent<SVGRectElement>) => void;
-  onBorderPointerMove?: (event: PointerEvent<SVGRectElement>) => void;
-  onBorderPointerUp?: (event: PointerEvent<SVGRectElement>) => void;
-  onBorderPointerCancel?: (event: PointerEvent<SVGRectElement>) => void;
+  native?: boolean;
 };
 
 export default function TextFrame({ x, y, width, height, selected, onInteriorClick,
-  onBorderPointerDown, onBorderPointerMove, onBorderPointerUp, onBorderPointerCancel }: Props) {
-  const edge = Math.min(6, width / 3, height / 3);
+  onBorderPointerDown, native }: Props) {
+  // Keep overlay resize handles outside the interior hit area.
+  const edge = native ? Math.min(1, width / 6, height / 6) : Math.min(6, width / 3, height / 3);
   const outside = 4;
   const border = { onPointerDown: (event: PointerEvent<SVGRectElement>) => {
     if (event.button === 0) {
@@ -21,9 +20,7 @@ export default function TextFrame({ x, y, width, height, selected, onInteriorCli
     }
     onBorderPointerDown(event);
   }, onClick: (event: MouseEvent<SVGRectElement>) => { event.preventDefault(); event.stopPropagation(); },
-    onDoubleClick: (event: MouseEvent<SVGRectElement>) => { event.preventDefault(); event.stopPropagation(); },
-    onPointerMove: onBorderPointerMove,
-    onPointerUp: onBorderPointerUp, onPointerCancel: onBorderPointerCancel };
+    onDoubleClick: (event: MouseEvent<SVGRectElement>) => { event.preventDefault(); event.stopPropagation(); } };
   return <g className={`text-frame${selected ? ' selected' : ''}`}>
     <rect className="text-frame-interior" x={x + edge} y={y + edge} width={Math.max(0, width - 2 * edge)}
       height={Math.max(0, height - 2 * edge)} fill="transparent"

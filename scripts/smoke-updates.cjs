@@ -109,7 +109,7 @@ async function main() {
     await window.getByRole('button', { name: 'Open a file', exact: true }).first().click();
     await window.locator('.page-stage canvas').first().waitFor();
     await window.getByRole('button', { name: 'Edit', exact: true }).click();
-    await window.locator('[aria-label="Original text frame: Before update"] .text-frame-interior').click();
+    await window.locator('[aria-label="Original text frame: Before update"] .text-frame-interior').dblclick();
     await window.getByRole('textbox', { name: 'Edit original PDF text', exact: true }).fill('Saved before update');
     // Clicking Settings commits the active inline edit as well.
     await settings();

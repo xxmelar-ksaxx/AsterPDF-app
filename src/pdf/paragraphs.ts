@@ -3,31 +3,49 @@ import type { OriginalPdfText } from '../types';
 import type { InstalledFont } from '../components/FontPicker';
 import type { OverlayObject } from './overlays';
 
-type Fragment = { source: OriginalPdfText; left: number; right: number; baseline: number; size: number };
-type Row = { fragments: Fragment[]; left: number; right: number; baseline: number };
-export type Paragraph = { sources: OriginalPdfText[]; object: OverlayObject; overlayIds?: string[] };
+export type Fragment = { source: OriginalPdfText; left: number; right: number; baseline: number; size: number };
+export type Row = { fragments: Fragment[]; left: number; right: number; baseline: number };
+export type Paragraph = { rows?: Row[]; rtl?: boolean; sources: OriginalPdfText[]; object: OverlayObject; overlayIds?: string[] };
 
 const fontKey = (name: string) => name.replace(/^[A-Z]{6}\+/, '').replace(/-\d{3,}$/, '').replace(/[^a-z0-9]/gi, '').toLowerCase();
 const arabic = /\p{Script=Arabic}/u;
 
 function editableFont(name: string, text: string, fonts: InstalledFont[]): OverlayObject['fontChoice'] {
   const key = fontKey(name);
+  // Variable fonts may be listed only once under their base family.
+  const familyKey = key.replace(/(?:thin|extralight|light|regular|book|medium|semibold|demibold|extrabold|bold|black)?(?:italic|oblique)?$/, '');
   const match = fonts.find(font => fontKey(font.postscriptName) === key)
-    ?? fonts.find(font => fontKey(font.family) === key && /regular|normal|book/i.test(font.style));
+    ?? fonts.find(font => fontKey(font.family+font.style) === key)
+    ?? fonts.find(font => [key,familyKey].includes(fontKey(font.family)) && /regular|normal|book/i.test(font.style));
   if (match) return `system:${match.id}`;
   if (arabic.test(text)) return 'noto-naskh-arabic';
   if (/times|serif|georgia/i.test(name)) return 'noto-serif';
   return /helvetica|arial/i.test(name) ? 'helvetica' : 'noto-sans';
 }
 
-function rowText(row: Row, rtl: boolean) {
+// Preserve logical LTR runs (including split numbers) inside RTL lines.
+export function rowParts(row: Row, rtl: boolean) {
   const parts = rtl ? [...row.fragments].reverse() : row.fragments;
-  return parts.reduce((text, part, index) => {
-    const prior = parts[index - 1];
-    const gap = prior && (rtl ? prior.left - part.right : part.left - prior.right);
-    const space = prior && gap > part.size * .12 && !/\s$/u.test(text) && !/^\s/u.test(part.source.text);
-    return text + (space ? ' ' : '') + part.source.text;
-  }, '').trim();
+  if (rtl) {
+    const ltr = (part: Fragment) => /^[\p{Script=Latin}\p{Nd}.,\u066b\u066c+\-−/%٪:\s]+$/u.test(part.source.text);
+    for (let i = 0; i < parts.length;) {
+      if (!ltr(parts[i])) { i++; continue; }
+      let end = i + 1;
+      while (end < parts.length && ltr(parts[end])) end++;
+      parts.splice(i, end-i, ...parts.slice(i,end).reverse());
+      i = end;
+    }
+  }
+  return parts.map((part,index) => {
+    const prior = parts[index-1];
+    const gap = prior && Math.max(prior.left-part.right, part.left-prior.right);
+    const space = prior && (gap > part.size*.15 || (gap >= 0 && (/\s$/.test(prior.source.text) || /^\s/.test(part.source.text))));
+    return { ...part, space: Boolean(space) };
+  });
+}
+
+function rowText(row: Row, rtl: boolean) {
+  return rowParts(row,rtl).map(part => (part.space ? ' ' : '') + part.source.text.trim()).join('');
 }
 
 // Work in displayed page points, including crop offsets, rotation and staged moves.
@@ -48,7 +66,7 @@ export function detectParagraphs(objects: OriginalPdfText[], viewport: PageViewp
     if (size < 4 || size > 500) continue;
     const [left] = viewport.convertToViewportPoint(source.box[0], source.box[1]);
     const [right] = viewport.convertToViewportPoint(source.box[2], source.box[3]);
-    const key = [source.fontName, Math.round(size * 10), ...source.color].join('|');
+    const key = [source.fontName.replace(/^[A-Z]{6}\+/, ''), Math.round(size * 10), ...source.color].join('|');
     if (!styles.has(key)) styles.set(key, []);
     styles.get(key)!.push({ source, size, left: Math.min(left,right)/scale, right: Math.max(left,right)/scale, baseline: origin[1]/scale });
   }
@@ -70,7 +88,7 @@ export function detectParagraphs(objects: OriginalPdfText[], viewport: PageViewp
       const rows: Row[] = [];
       for (const fragment of band.sort((a,b) => a.left-b.left)) {
         const row = rows.at(-1);
-        if (row && (explicit || fragment.left-row.right <= size*.8) && fragment.left >= row.right-size*.2) {
+        if (row && (explicit || fragment.left-row.right <= size*.6) && fragment.left >= row.right-size*.14) {
           row.fragments.push(fragment); row.right = Math.max(row.right,fragment.right);
         } else rows.push({ fragments:[fragment], left:fragment.left, right:fragment.right, baseline:fragment.baseline });
       }
@@ -85,8 +103,15 @@ export function detectParagraphs(objects: OriginalPdfText[], viewport: PageViewp
           if (used.has(block) || step < size*.72) return false;
           if (column.length + row.fragments.reduce((n,f)=>n+f.source.text.length+1,0) > 10000) return false;
           if (explicit) return true;
-          if (step > size*3.5 || overlap < Math.min(column.right-column.left,row.right-row.left)*.45 || (edge > size*1.8 && !centered)) return false;
-          const left = Math.max(column.left,row.left), right = Math.min(column.right,row.right);
+          // Keep numeric cells, independent captions and staggered columns separate.
+          const prose = (r: Row) => r.fragments.some(f => /\p{L}/u.test(f.source.text));
+          if (!prose(last) || !prose(row) || step > size*2.5 || overlap < Math.min(column.right-column.left,row.right-row.left)*.45 || (edge > size*.65 && !centered)) return false;
+          const left = Math.min(column.left,row.left), right = Math.max(column.right,row.right);
+          if (left < column.left || right > column.right) {
+            const members = new Set(block.flatMap(line => line.fragments));
+            if (allText.some(other => other.baseline >= block[0].baseline-size*.22 && other.baseline <= row.baseline+size*.22 &&
+              other.left < right && other.right > left && !members.has(other) && !row.fragments.includes(other))) return false;
+          }
           return !allText.some(other => other.baseline > last.baseline+size*.24 && other.baseline < row.baseline-size*.24 &&
             other.right > left && other.left < right);
         });
@@ -102,7 +127,7 @@ export function detectParagraphs(objects: OriginalPdfText[], viewport: PageViewp
     }
     for (const block of blocks) {
       const sources = block.flatMap(row => row.fragments.map(fragment => fragment.source));
-      const rtl = arabic.test(sources.map(source => source.text).join(''));
+      const rtl = /\p{Script=Arabic}|\p{Script=Hebrew}/u.test(sources.map(source => source.text).join(''));
       const steps = block.slice(1).map((row, i) => row.baseline - block[i].baseline);
       const sorted = [...steps].sort((a,b) => a-b);
       // A lower quantile estimates normal leading without counting the larger
@@ -127,11 +152,13 @@ export function detectParagraphs(objects: OriginalPdfText[], viewport: PageViewp
       if (leftSpread + size*.25 < rightSpread) textAlign = 'left';
       if (rightSpread + size*.25 < leftSpread) textAlign = 'right';
       if (centerSpread + size*.25 < Math.min(leftSpread, rightSpread)) textAlign = 'center';
-      result.push({sources, object:{ id:'', pageId, kind:'text', editingTool:'edit', text, textSizing:'paragraph',
-        x:left/width, y:(block[0].baseline-size)/height, width:Math.max(size,right-left+size*.12)/width,
+      const padding = Math.max(size, right-left+size*.12) - (right-left);
+      const origin = left - (textAlign === 'center' ? padding/2 : textAlign === 'right' ? padding : 0);
+      result.push({sources, rows:block, rtl, object:{ id:'', pageId, kind:'text', editingTool:'edit', text, textSizing:'paragraph',
+        x:origin/width, y:(block[0].baseline-size)/height, width:Math.max(size,right-left+size*.12)/width,
         height:(size+block.at(-1)!.baseline-block[0].baseline)/height,
         lineSpacing:Math.min(3,Math.max(.75,Math.round(multiplier*100)/100)), ...(gap !== undefined ? {paragraphGap:gap} : {breakSpacing:1}), fontSize:size, lineWidth:1,
-        fontChoice:editableFont(first.fontName,text,fonts), bold:/bold/i.test(first.fontName), italic:/italic|oblique/i.test(first.fontName),
+        fontChoice:editableFont(first.fontName,text,fonts), bold:/bold/i.test(first.fontName) || undefined, italic:/italic|oblique/i.test(first.fontName),
         textAlign, color:'#'+first.color.slice(0,3).map(v=>v.toString(16).padStart(2,'0')).join(''), opacity:first.color[3]/255 }});
     }
   }

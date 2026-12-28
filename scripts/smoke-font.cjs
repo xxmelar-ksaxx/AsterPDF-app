@@ -32,7 +32,7 @@ async function main() {
     await window.getByRole('button', { name: 'Open a file' }).first().click();
     await window.getByRole('button', { name: 'Edit', exact: true }).click();
     const originalFrame = (text) => window.locator(`svg[aria-label=${JSON.stringify(`Original text frame: ${text}`)}]`);
-    await originalFrame('Subset text').locator('.text-frame-interior').click();
+    await originalFrame('Subset text').locator('.text-frame-interior').dblclick();
     const editor = window.locator('.original-text-editable');
     const fontPicker = window.getByRole('button', { name: 'Text font' });
     await fontPicker.click();
@@ -61,6 +61,7 @@ async function main() {
       throw new Error(`${error.message}${alert ? `\nApp error: ${alert}` : ''}`);
     });
     const outline = originalFrame('Greek Ω text').locator('.text-frame-outline');
+    await window.keyboard.press('m');
     const beforeMove = await outline.boundingBox();
     const border = originalFrame('Greek Ω text').locator('.text-frame-border').first();
     const borderBox = await border.boundingBox();
@@ -73,7 +74,8 @@ async function main() {
       const rect = document.querySelector('svg[aria-label="Original text frame: Greek Ω text"] .text-frame-outline')?.getBoundingClientRect();
       return rect && rect.left > left + 15;
     }, beforeMove.x);
-    await newTarget.click();
+    await window.keyboard.press('v');
+    await newTarget.dblclick();
     const arabic = '\u0645\u0631\u062d\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645';
     await editor.fill(arabic);
     if (!(await fontPicker.textContent()).includes('Original:')) throw Error('Typing changed the selected original font');
@@ -84,7 +86,7 @@ async function main() {
     await originalFrame(arabic).waitFor();
     let currentArabic = arabic;
     for (const replacement of ['الأعمال', 'الأعمالي', 'منهجية إنجاز كل الأعمالي', arabic]) {
-      await originalFrame(currentArabic).locator('.text-frame-interior').click();
+      await originalFrame(currentArabic).locator('.text-frame-interior').dblclick();
       await editor.fill(replacement);
       const inlineStyle = await editor.evaluate((input) => {
         const style = getComputedStyle(input);

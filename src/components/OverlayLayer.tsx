@@ -248,6 +248,7 @@ export default function OverlayLayer({ pageId, width, height, scale, tool, drawA
     if (event.button !== 0 || tool !== 'select' && !(object.kind === 'text' && tool === 'text')) return;
     event.preventDefault(); window.getSelection()?.removeAllRanges();
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    if (!drawActive && kind === 'move') return;
     if (object.kind === 'text') object = { ...object, ...textOverlaySize(object, width / scale, height / scale, fonts) };
     gesture.current = { kind, start: point(event, true), original: object, handle };
     layer.current?.setPointerCapture(event.pointerId);
@@ -309,12 +310,12 @@ export default function OverlayLayer({ pageId, width, height, scale, tool, drawA
         {editing?.object.id !== object.id && <g opacity={shown.opacity ?? 1} pointerEvents={object.kind === 'text' ? 'none' : undefined}>{render(shown)}</g>}
         {!readOnly && (object.kind === 'text' ? editing?.object.id !== object.id && <TextFrame x={shown.x * width} y={shown.y * height}
           width={Math.max(16, shown.width * width)} height={Math.max(16, shown.height * height)} selected={selectedIds.includes(object.id) || selectedId === object.id}
-          onInteriorClick={(event) => { event.stopPropagation(); if (tool === 'eraser') onDelete(object.id); else if(!drawActive && (event.ctrlKey || event.metaKey)) onSelect(object.id,true); else startText(object, false, object.textSizing === 'paragraph' ? {x:event.clientX,y:event.clientY} : undefined); }}
+          onInteriorClick={(event) => { event.stopPropagation(); if (tool === 'eraser') onDelete(object.id); else if(!drawActive && (event.ctrlKey || event.metaKey)) onSelect(object.id,true); else if (!drawActive && event.detail === 1) onSelect(object.id); else startText(object, false, {x:event.clientX,y:event.clientY}); }}
           onBorderPointerDown={(event) => beginObject(event, object, 'move')} />
           : <rect x={shown.x * width} y={shown.y * height} width={Math.max(16, shown.width * width)} height={Math.max(16, shown.height * height)}
             fill="transparent" stroke={selectedIds.includes(object.id) || selectedId === object.id ? '#5c922c' : 'transparent'} strokeDasharray="5 3" strokeWidth="2" />)}
         {!object.locked && !readOnly && selectedIds.length < 2 && editing?.object.id !== object.id && selectedId === object.id && (tool === 'select' || (object.kind === 'text' && tool === 'text')) && <g className="image-resize-frame">
-          <title>{object.kind === 'text' ? t("Drag an edge or corner to resize the text container without changing font size.") : t("Drag to move. Drag an edge or corner to resize. Hold Shift to keep proportions.")}</title>
+          <title>{object.kind === 'text' ? t("Drag an edge or corner to resize the text container without changing font size.") : drawActive ? t("Drag to move. Drag an edge or corner to resize. Hold Shift to keep proportions.") : t("Drag an edge or corner to resize. Hold Shift to keep proportions.")}</title>
           {(['n', 'e', 's', 'w'] as const).map((handle) => <rect key={`edge-${handle}`} className={`image-resize-edge resize-${handle}`}
             x={(shown.x + (handle === 'e' ? shown.width : 0)) * width - 4}
             y={(shown.y + (handle === 's' ? shown.height : 0)) * height - 4}

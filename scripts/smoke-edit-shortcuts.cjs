@@ -24,27 +24,56 @@ async function main(){
  await doc.locator('[data-original-object]').first().waitFor();
  // Ctrl toggles membership without starting a drag or text selection.
  const first=doc.locator('[data-original-object]').nth(0),second=doc.locator('[data-original-object]').nth(1);
+ const testMoveOnly=async target=>{
+   const undoDisabled=await doc.getByRole('button',{name:'Undo edit',exact:true}).isDisabled();
+   const initial=await target.boundingBox();
+   const cx=initial.x+initial.width/2, cy=initial.y+initial.height/2;
+   await target.click();
+   await doc.mouse.move(cx,cy);await doc.mouse.down();await doc.mouse.move(cx+27,cy+10,{steps:7});await doc.mouse.up();
+   assert.equal((await target.boundingBox()).x,initial.x,'Select must not move a selected item');
+   assert.equal(await doc.getByRole('button',{name:'Undo edit',exact:true}).isDisabled(),undoDisabled);
+   await doc.keyboard.press('Escape');
+   await doc.keyboard.press('m');
+   assert.equal(await doc.getByRole('button',{name:'Move only',exact:true}).getAttribute('aria-pressed'),'true');
+   const before=await target.boundingBox(), x=before.x+before.width/2, y=before.y+before.height/2;
+   await doc.mouse.move(x,y);await doc.mouse.down();await doc.mouse.move(x+27,y+10,{steps:7});await doc.mouse.up();
+   await poll(async()=>Math.abs((await target.boundingBox()).x-before.x-27)<1);
+   await target.dblclick();
+   assert.equal(await doc.locator('.original-text-editor,.image-resize-handle,.edit-text-range').count(),0);
+   await doc.keyboard.press('Control+z');
+   await poll(async()=>Math.abs((await target.boundingBox()).x-before.x)<1);
+   await doc.keyboard.press('v');
+ };
+ await testMoveOnly(first);
+ await testMoveOnly(doc.locator('.original-text-frames .text-frame-interior').first());
  await doc.getByRole('spinbutton',{name:'Font size',exact:true}).focus();
  await first.click();await second.click({modifiers:['Control']});assert.equal(await doc.locator('.multi-object-outline').count(),2);
  await second.click({modifiers:['Control']});assert.equal(await doc.locator('.multi-object-outline').count(),1);
  await second.click({modifiers:['Control']});
+ // Select cannot move groups. Move only carries the selection across.
+ const fixed=await first.boundingBox();
+ await doc.mouse.move(fixed.x+20,fixed.y+20);await doc.mouse.down();await doc.mouse.move(fixed.x+60,fixed.y+40,{steps:6});await doc.mouse.up();
+ assert.equal((await first.boundingBox()).x,fixed.x);
+ assert.equal(await doc.locator('.selection-count').innerText(),'2 selected');
+ await doc.keyboard.press('m');
  // Dragging a selected item keeps the group, moves both objects live, and records one undo step.
  const before=await doc.locator('.multi-object-outline').evaluateAll(nodes=>nodes.map(n=>({x:+n.getAttribute('x'),y:+n.getAttribute('y')})));
  const firstBox=await first.boundingBox();
  await doc.mouse.move(firstBox.x+firstBox.width/2,firstBox.y+firstBox.height/2);await doc.mouse.down();
  await doc.mouse.move(firstBox.x+firstBox.width/2+45,firstBox.y+firstBox.height/2+25,{steps:8});
  await doc.locator('.original-drag-preview[data-phase="group"]').waitFor({state:'visible'});
- assert.equal(await doc.locator('.selection-count').innerText(),'2 selected');
+ assert.equal(await doc.locator('.multi-object-outline').count(),2);
  assert.ok(await doc.locator('.original-drag-preview [data-moving="true"]').evaluateAll(nodes=>nodes.every(n=>n.style.transform.includes('45px'))));
  await doc.mouse.up();
  await poll(async()=>{const b=await first.boundingBox();return Math.abs(b.x-firstBox.x-45)<1&&Math.abs(b.y-firstBox.y-25)<1;});
- assert.equal(await doc.locator('.selection-count').innerText(),'2 selected');
+ assert.equal(await doc.locator('.multi-object-outline').count(),2);
  await doc.keyboard.press('Control+z');
  await poll(async()=>Math.abs((await first.boundingBox()).x-firstBox.x)<1);
  await first.click();await second.click({modifiers:['Control']});
  // Escape restores every selected object without leaving an edit in history.
  const cancelBox=await first.boundingBox();await doc.mouse.move(cancelBox.x+20,cancelBox.y+20);await doc.mouse.down();await doc.mouse.move(cancelBox.x+70,cancelBox.y+40,{steps:6});await doc.keyboard.press('Escape');await doc.mouse.up();
  assert.ok(Math.abs((await first.boundingBox()).x-cancelBox.x)<1);
+ await doc.keyboard.press('v');
  // The group context menu acts on all objects and keeps the selection intact.
  await first.click({button:'right'});await doc.getByRole('menuitem',{name:'Copy selection',exact:true}).click();
 
@@ -62,10 +91,11 @@ async function main(){
  await app.evaluate(({clipboard})=>clipboard.writeText('Pasted\ntext'));
  await doc.keyboard.press('Control+v');await doc.locator('[data-overlay-kind="text"]').waitFor();
  const overlay=doc.locator('[data-overlay-kind="text"]');
+ await testMoveOnly(overlay.locator('.text-frame-interior'));
  await doc.keyboard.press('Escape');await overlay.locator('.text-frame-border').first().click({position:{x:16,y:3}});await doc.keyboard.press('Control+c');await doc.keyboard.press('Control+v');
  await doc.waitForFunction(()=>document.querySelectorAll('[data-overlay-kind="text"]').length===2);
  // Native editing of text keeps normal clipboard behavior.
- await doc.keyboard.press('Escape');await overlay.first().locator('.text-frame-interior').click({position:{x:2,y:2}});
+ await doc.keyboard.press('Escape');await overlay.first().locator('.text-frame-interior').dblclick({position:{x:2,y:2}});
  const editor=doc.locator('[contenteditable="true"], textarea').filter({visible:true}).first();
  await editor.waitFor();await doc.keyboard.press('Control+a');await doc.keyboard.press('Control+c');
  assert.equal((await app.evaluate(({clipboard})=>clipboard.readText())).replace(/\r/g,''),'Pasted\ntext');
@@ -81,9 +111,11 @@ async function main(){
  await doc.locator('[data-overlay-kind="text"]').first().locator('.text-frame-interior').click({modifiers:['Meta'],position:{x:2,y:2}});
  await doc.locator('.original-text-frames .text-frame-interior').first().click({modifiers:['Control'],position:{x:2,y:2}});
  assert.equal(await doc.locator('.selection-count').innerText(),'3 selected');
+ await doc.keyboard.press('m');
  const addedBefore=await doc.locator('[data-overlay-kind="text"]').first().boundingBox(),nativeBefore=await doc.locator('[data-original-object]').first().boundingBox();
  await doc.mouse.move(nativeBefore.x+20,nativeBefore.y+20);await doc.mouse.down();await doc.mouse.move(nativeBefore.x+50,nativeBefore.y+40,{steps:6});await doc.mouse.up();
  await poll(async()=>Math.abs((await doc.locator('[data-overlay-kind="text"]').first().boundingBox()).x-addedBefore.x-30)<1);
+ await doc.keyboard.press('v');
  assert.equal(await doc.locator('.selection-count').innerText(),'3 selected');
  await doc.keyboard.press('Control+c');await doc.keyboard.press('Control+v');
  await doc.waitForFunction(()=>document.querySelectorAll('[data-original-object]').length===3&&document.querySelectorAll('[data-overlay-kind="text"]').length===3&&document.querySelectorAll('.original-text-frames').length===3);

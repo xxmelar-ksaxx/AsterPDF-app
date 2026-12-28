@@ -16,8 +16,8 @@ import {
   Search, TextCursorInput, Pilcrow, ArrowDownToLine, ChevronLeft, ChevronRight, CircleHelp, FilePlus2, FileText,
   FolderOpen, MessageSquare, Minus, Plus, Save, Settings2, X, Presentation,
   ArrowUp, ArrowDown, Check, Copy, Trash2, RotateCcw, RotateCw, PenLine, Files, Shrink, Undo2, Redo2, Maximize2, GripVertical, TriangleAlert,
-  Pencil, Paintbrush, Eraser, Square, Circle, MousePointer2, Type, ImagePlus, Video, PanelRight,
-  Bold, Italic, Underline, Strikethrough, AlignLeft, AlignCenter, AlignRight, AlignJustify, Eye, EyeOff, Highlighter, Link2, TextSelect
+  Pencil, Paintbrush, Eraser, Square, Circle, MousePointer2, Move, Type, ImagePlus, Video, PanelRight,
+  Bold, Italic, Underline, Strikethrough, AlignLeft, AlignCenter, AlignRight, AlignJustify, Eye, EyeOff, Highlighter, Link2
 } from 'lucide-react';
 import * as pdfjs from 'pdfjs-dist';
 import { PDFDocument } from 'pdf-lib';
@@ -245,8 +245,19 @@ export default function App() {
   const [paragraphRequest, setParagraphRequest] = useState<{pageId: string; indices: number[]} | null>(null);
   const [editSelection, setEditSelection] = useState<EditSelection[]>([]);
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+  const selectedCount = new Set(editSelection.map(item => item.frameId ?? item)).size;
   const selectedLines = editSelection.filter((item): item is Extract<EditSelection, {kind:'native'}> => item.kind === 'native' && typeof item.text === 'string' && item.pageId === editSelection[0]?.pageId);
-  const [overlayTool, setOverlayTool] = useState<OverlayTool | 'paragraph'>('select');
+  const [pointerTool, setOverlayTool] = useState<OverlayTool | 'move'>('select');
+  const moveOnly = activeTool === 'edit' && pointerTool === 'move';
+  const overlayTool = pointerTool === 'move' ? 'select' : pointerTool;
+  const choosePointer = (tool: 'select' | 'move') => {
+    setSelectingLinks(false);
+    setOverlayTool(tool);
+    setSelectedOriginal(null);
+    setSelectedOverlayId(null);
+    setOriginalColorPreview(null);
+    window.getSelection()?.removeAllRanges();
+  };
   const [selectedOriginal, setSelectedOriginal] = useState<OriginalObjectSelection | null>(null);
   const [objectColorChannel, setObjectColorChannel] = useState<'fill' | 'stroke'>('fill');
   const originalObjectLock = useRef(false);
@@ -1386,13 +1397,6 @@ export default function App() {
     } catch (cause) { setError(`Could not edit original PDF text: ${originalTextError(cause)}`); }
     finally { setBusy(false); window.aster.setSaving(false); }
   }, [source, busy, pendingCommentCount, pagePlan, effectivePages.length, overlays, transforms]);
-  const moveOriginalText = useCallback(async (pageIndex: number, objectIndex: number, text: string, dx: number, dy: number) => {
-    if (!source || busy || pendingCommentCount) return;
-    setHistoryPast(history => remember(history, { bytes: source.bytes, plan: pagePlan, pageCount: effectivePages.length, overlays, transforms }));
-    setHistoryFuture([]);
-    setTransforms(items => stageTransform(items, { pageIndex, index: objectIndex, text, matrix: [1, 0, 0, 1, dx, dy] }));
-    setEditingDirty(true); window.aster.setDirty(true); setError('');
-  }, [source, busy, pendingCommentCount, pagePlan, effectivePages.length, overlays, transforms]);
   const startHyperlink = async (selection = selectedPdfText()) => {
     if (busy || pendingCommentCount || pagePlan) return;
     setLinkMenu(null);
@@ -1453,7 +1457,7 @@ export default function App() {
   };
   const selectEditObjects=(items:EditSelection[])=>{
     setSelectedOriginal(null);setSelectedOverlayId(null);setOriginalColorPreview(null);setFontEditing(null);
-    if(items.length===1&&items[0].kind==='overlay')selectOverlay(items[0].id);
+    if(!moveOnly&&items.length===1&&items[0].kind==='overlay')selectOverlay(items[0].id);
     setEditSelection(items);
   };
   const chooseDrawingTool = (tool: OverlayTool) => { setOverlayTool(tool); if (tool !== 'select') setSelectedOverlayId(null); };
@@ -2147,7 +2151,7 @@ export default function App() {
     if (activeTool !== 'edit' || !source || busy || pendingCommentCount || settingsOpen || discardRequestId) return;
     const typing = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest('input,textarea,[contenteditable="true"],dialog,[role="dialog"]'));
     const copy = (event: ClipboardEvent) => {
-      if(typing(event.target)||!editSelection.length)return;
+      if(event.defaultPrevented||typing(event.target)||!editSelection.length || (moveOnly && event.type==='cut'))return;
       event.preventDefault();copyEditSelection(event.type==='cut');
     };
     const paste = (event: ClipboardEvent) => {
@@ -2195,7 +2199,16 @@ export default function App() {
     const key = (event: KeyboardEvent) => {
       if (typing(event.target) || event.defaultPrevented) return;
       if (event.key === 'Escape') { setEditSelection([]); setSelectedOverlayId(null); setSelectedOriginal(null); }
-      if (editSelection.length && ['Delete','Backspace'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing &&
+          !(event.target instanceof Element && event.target.closest('select,[role="menu"]'))) {
+        const shortcut = event.key.toLowerCase();
+        if (shortcut === 'v' || shortcut === 'm') {
+          event.preventDefault();
+          choosePointer(shortcut === 'm' ? 'move' : 'select');
+          return;
+        }
+      }
+      if (!moveOnly && editSelection.length && ['Delete','Backspace'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault(); event.stopImmediatePropagation(); deleteEditSelection();
       }
     };
@@ -2315,15 +2328,10 @@ export default function App() {
           </div> : activeTool === 'compress' ? <button className="button outline tool-action context-action" onClick={() => { setCompressionError(''); setCompressionResult(''); setCompressionMode('editable'); setCompressionChoice('balanced'); setCompressionOpen(true); }} disabled={!document || busy || pendingCommentCount > 0}><Shrink size={16} />{t("Compress")}</button>
           : <button className="button outline tool-action context-action" onClick={() => void addFiles()} disabled={!document || busy || pendingCommentCount > 0}><Files size={16} />{t("Add files")}</button>}
         {(activeTool === 'edit' || activeTool === 'draw') && <div className="overlay-toolbar" role="toolbar" aria-label={activeTool === 'edit' ? t("Edit tools") : t("Draw tools")}>
-          <button className={overlayTool === 'select' && !selectingLinks ? 'active' : ''} onClick={() => { setSelectingLinks(false); setOverlayTool('select'); }} aria-label={t("Select objects")} aria-pressed={overlayTool === 'select' && !selectingLinks} title={t("Select and move objects (V)")}><MousePointer2 size={17} /></button>
+          <button className={pointerTool === 'select' && !selectingLinks ? 'active' : ''} onClick={() => { choosePointer('select'); if (!moveOnly) selectEditObjects([]); }} aria-label={t("Select objects")} aria-pressed={pointerTool === 'select' && !selectingLinks} title={activeTool === 'edit' ? t("Select (V) · Click to select, double-click to edit, or drag across text to copy") : t("Select and move objects (V)")}><MousePointer2 size={17} /></button>
           {activeTool === 'edit' ? <>
-            <button className={selectingLinks ? 'active' : ''} aria-label={t("Select PDF text")} aria-pressed={selectingLinks} title={t("Select text for copying or adding a hyperlink")}
-              disabled={busy || pendingCommentCount > 0 || Boolean(pagePlan)} onClick={() => {
-                if (selectingLinks) setSelectingLinks(false); else void startHyperlink([]);
-              }}><TextSelect size={17} /></button>
-            <button className={overlayTool === 'paragraph' && !selectingLinks ? 'active' : ''} aria-label={t("Edit paragraph")} title={t("Edit paragraph · Click a block of original PDF text")}
-              aria-pressed={overlayTool === 'paragraph' && !selectingLinks} disabled={busy || pendingCommentCount > 0}
-              onClick={() => {setSelectingLinks(false); setOverlayTool('paragraph');}}><Pilcrow size={17} /></button>
+            <button className={moveOnly ? 'active' : ''} aria-pressed={moveOnly} aria-label={t("Move only")}
+              title={t("Move only (M) · Drag objects without editing or resizing")} onClick={() => choosePointer('move')}><Move size={17} /></button>
             <button aria-label={t("Add hyperlink")} title={t("Add hyperlink to selected text")} data-added-text-controls
               disabled={busy || pendingCommentCount > 0 || Boolean(pagePlan)} onMouseDown={event => event.preventDefault()}
               onClick={() => void startHyperlink()}><Link2 size={17} /></button>
@@ -2388,10 +2396,10 @@ export default function App() {
               onChange={(value) => changeOverlayFontSize(value)} onPreview={(value) => changeOverlayFontSize(value, false)} /></div>
             : <button className={sidebarTab === 'draw' && !sidebarCollapsed ? 'active' : ''} title={t("Properties and layers")} aria-label={t("Toggle drawing panel")}
               aria-expanded={sidebarTab === 'draw' && !sidebarCollapsed} onClick={() => { setSidebarTab('draw'); setSidebarCollapsed(sidebarTab === 'draw' ? !sidebarCollapsed : false); }}><PanelRight size={17} /></button>}
-          {activeTool === 'edit' && selectedLines.length > 1 && selectedLines.length === editSelection.length &&
+          {activeTool === 'edit' && !moveOnly && selectedCount > 1 && selectedLines.length > 1 && selectedLines.length === editSelection.length &&
             <button aria-label={t("Edit selected lines as paragraph")} title={t("Edit selected lines as one paragraph")} disabled={busy}
               onClick={() => setParagraphRequest({pageId:selectedLines[0].pageId, indices:selectedLines.map(line => line.index)})}><Pilcrow size={17}/></button>}
-          {activeTool === 'edit' && editSelection.length > 1 && <><span className="selection-count" role="status">{editSelection.length} {t("selected")}</span><button onMouseDown={e=>e.preventDefault()} onClick={()=>copyEditSelection()} disabled={busy} title={t("Copy selected objects (Ctrl/Cmd+C)")} aria-label={t("Copy selected objects")}><Copy size={17}/></button><button onClick={deleteEditSelection} disabled={busy} title={t("Delete selected objects")} aria-label={t("Delete selected objects")}><Trash2 size={17}/></button></>}
+          {activeTool === 'edit' && !moveOnly && selectedCount > 1 && <><span className="selection-count" role="status">{selectedCount} {t("selected")}</span><button onMouseDown={e=>e.preventDefault()} onClick={()=>copyEditSelection()} disabled={busy} title={t("Copy selected objects (Ctrl/Cmd+C)")} aria-label={t("Copy selected objects")}><Copy size={17}/></button><button onClick={deleteEditSelection} disabled={busy} title={t("Delete selected objects")} aria-label={t("Delete selected objects")}><Trash2 size={17}/></button></>}
           {selectedOverlay && <button disabled={selectedOverlay.locked} onClick={() => deleteOverlay(selectedOverlay.id)} title={t("Delete selected object")} aria-label={t("Delete selected object")}><Trash2 size={17} /></button>}
           {selectedOriginal && <button disabled={busy} onClick={() => void editOriginalObject(selectedOriginal, { type: 'delete' })} title={t("Delete selected PDF object")} aria-label={t("Delete selected PDF object")}><Trash2 size={17} /></button>}
           <input ref={overlayVideoRef} type="file" hidden accept=".mp4,video/mp4" onChange={event => { void importOverlayVideo(event.target.files?.[0]); event.target.value = ''; }} />
@@ -2419,8 +2427,8 @@ export default function App() {
                 searchHits={findOpen ? find.byPage.get(page)?.hits : undefined} searchActive={find.activePage === page ? find.hit : undefined}
                 searchOverlayText={searchOverlayText} onRevealFind={revealFindHit}
                 paragraphRequest={paragraphRequest?.pageId === planned.id ? paragraphRequest : null} onRequestHandled={() => setParagraphRequest(null)}
-                paragraphMode={activeTool === 'edit' && overlayTool === 'paragraph'} onReplaceParagraph={replaceParagraph} onRenderSettled={pageRendered}
-                getSourceBytes={getSourceBytes} originalTransforms={visibleTransforms} inspectOriginalText={!selectingLinks && !pendingCommentCount && activeTool === 'edit' && (overlayTool === 'select' || overlayTool === 'paragraph') && (fontsStatus === 'ready' || fontsStatus === 'error')} onCommitOriginalText={commitOriginalText} onMoveOriginalText={moveOriginalText}
+                onReplaceParagraph={replaceParagraph} onRenderSettled={pageRendered}
+                getSourceBytes={getSourceBytes} originalTransforms={visibleTransforms} inspectOriginalText={!selectingLinks && !pendingCommentCount && activeTool === 'edit' && overlayTool === 'select' && (fontsStatus === 'ready' || fontsStatus === 'error')} onCommitOriginalText={commitOriginalText}
                 editSelection={activeTool === 'edit' ? editSelection : []} onSelectNativeText={selectNativeText} onSelectEditObjects={selectEditObjects} onMoveEditSelection={moveEditSelection} onCopyEditSelection={copyEditSelection} onDeleteEditSelection={deleteEditSelection} objectEditingBusy={busy} originalObjectSelection={selectedOriginal} onSelectOriginalObject={selectOriginalObject} onEditOriginalObject={editOriginalObject}
                 onFontEditChange={changeFontEditing} fontCommand={fontCommand} colorCommand={colorCommand} installedFonts={installedFonts}
                 size={displayPageSize(page)}
@@ -2428,7 +2436,8 @@ export default function App() {
                 comments={showCommentPins ? commentsByPage.get(page) ?? EMPTY_COMMENTS : EMPTY_COMMENTS} selectedId={selectedId}
                 placing={placing} pendingPoint={pendingPoint} pageId={planned.id}
                 signatures={placedSignatures.filter((signature) => signature.pageId === planned.id)} selectedSignatureId={selectedSignatureId} placingSignature={activeSignature}
-                overlayTool={!selectingLinks && !pendingCommentCount && (activeTool === 'edit' || activeTool === 'draw') ? (overlayTool === 'paragraph' ? 'select' : overlayTool) : null}
+                overlayTool={!selectingLinks && !pendingCommentCount && (activeTool === 'edit' || activeTool === 'draw') ? overlayTool : null}
+                moveOnly={moveOnly}
                 drawActive={activeTool === 'draw'}
                 textAppearance={textAppearance}
                 overlayColor={activeTool === 'draw' ? drawDefaults.color : overlayColor} overlayLineWidth={activeTool === 'draw' ? drawDefaults.lineWidth : overlayLineWidth} drawStyle={drawDefaults} overlayFontSize={overlayFontSize} overlayFontChoice={overlayFontChoice} overlayImage={overlayImage}

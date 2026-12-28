@@ -1,4 +1,4 @@
-const { engine, withDocument, objectText } = require('./original-text.cjs');
+const { engine, withDocument, objectText, pageTextCharacters } = require('./original-text.cjs');
 const { textGroupObjects } = require('./shaped-text.cjs');
 const { saveOriginalDocument } = require('./original-objects.cjs');
 function transformPage(p, page, transforms, preview = false) {
@@ -7,16 +7,27 @@ function transformPage(p, page, transforms, preview = false) {
   const removed = new Set();
   if (!preview) for (let i=0;i<count;i++) if(p.FPDFPageObj_GetType(p.FPDFPage_GetObject(page,i))===4)
     throw new Error('This page contains standalone gradient artwork that the object editor cannot preserve yet. The PDF was not changed.');
+  // PDFium synthesizes spaces based on neighboring objects. Check every source
+  // against the same unmodified page before hiding or moving any of its runs.
+  if (transforms.some(item => item.text !== undefined)) {
+    const textPage = p.FPDFText_LoadPage(page);
+    let characters;
+    const getCharacters = () => characters ??= pageTextCharacters(p, textPage);
+    try {
+      for (const item of transforms) {
+        if (item.text === undefined) continue;
+        const object = originalObjects[item.index];
+        if (!Number.isInteger(item.index) || !object || p.FPDFPageObj_GetType(object) !== 1 ||
+            objectText(p, object, textPage, getCharacters) !== item.text)
+          throw new Error('The original text changed. Select it again.');
+      }
+    } finally { p.FPDFText_ClosePage(textPage); }
+  }
   for (const item of transforms) {
     const m=item.matrix;
     if(!Number.isInteger(item.index)||item.index<0||item.index>=count||!Array.isArray(m)||m.length!==6||!m.every(v=>Number.isFinite(v)&&Math.abs(v)<=1e6)||Math.abs(m[0]*m[3]-m[1]*m[2])<1e-8)throw new Error('Invalid object movement.');
     const object=p.FPDFPage_GetObject(page,item.index),type=p.FPDFPageObj_GetType(object);
     if(![1,2,3,5].includes(type))throw new Error('This object cannot be moved.');
-    if(item.text!==undefined){
-      const textPage=p.FPDFText_LoadPage(page);
-      try{if(type!==1||objectText(p,object,textPage)!==item.text)throw new Error('The original text changed. Select it again.');}
-      finally{p.FPDFText_ClosePage(textPage);}
-    }
     for(const member of type===1?textGroupObjects(p,page,object):[object]){
       if(item.deleted){
         if(preview)p.FPDFPageObj_SetIsActive(member,false);else removed.add(member);

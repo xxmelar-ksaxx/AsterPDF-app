@@ -91,7 +91,9 @@ function detectTables(segments, runs) {
     });
     // A nonrectangular merged region is ambiguous: retain editable positioned
     // text rather than assign words to the wrong table cell.
-    if (grid.some(cell => cell.count !== (cell.r1 - cell.r0) * (cell.c1 - cell.c0))) continue;
+    // Decorative rules can touch a page border without actually dividing
+    // the page. A single merged cell would push all its text onto a new page.
+    if (grid.length < 2 || grid.some(cell => cell.count !== (cell.r1 - cell.r0) * (cell.c1 - cell.c0))) continue;
     for (const cell of grid) cell.runs = members.filter(run => contains(cell.box, run));
     if (members.some(run => grid.filter(cell => cell.runs.includes(run)).length !== 1)) continue;
     tables.push({ box, xs, ys, cells: grid, runs: members, segments: group });

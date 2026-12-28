@@ -48,7 +48,7 @@ async function main() {
       if (name === 'saved') await window.screenshot({ path: `${process.env.ASTERPDF_ARABIC_PREVIEW}-full.png` });
     };
     await capture('before');
-    await frame(selected.text).click();
+    await frame(selected.text).dblclick();
     if (await editor.textContent() !== selected.text) throw Error('Entering edit mode changed the Arabic characters');
     await editor.press('End');
     if (selected.fontName.startsWith('SST'))
@@ -56,11 +56,11 @@ async function main() {
     await window.evaluate(() => document.fonts.ready);
     await capture('editing');
     await editor.press('Escape');
-    await frame(selected.text).click();
+    await frame(selected.text).dblclick();
     await editor.fill(changed);
     await editor.press('Enter');
     await frame(changed).waitFor();
-    await frame(changed).click();
+    await frame(changed).dblclick();
     if (await editor.textContent() !== changed) throw Error('Repeated editing changed the Arabic characters');
     await editor.press('Escape');
     const savedPath = path.join(temporary, 'edited-copy.pdf');
@@ -76,7 +76,7 @@ async function main() {
     await window.getByRole('button', { name: 'Edit', exact: true }).click();
     await frame(changed).waitFor();
     await capture('saved');
-    await frame(changed).click();
+    await frame(changed).dblclick();
     if (await editor.textContent() !== changed) throw Error('Reopening changed the Arabic characters');
     await editor.press('Escape');
     if (!(await fs.readFile(sourcePath)).equals(original)) throw Error('The source file changed');

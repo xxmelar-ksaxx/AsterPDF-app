@@ -33,6 +33,8 @@ async function main() {
     const preview=doc.locator('.original-drag-preview');
     await doc.evaluate(()=>{window.dragTestPaints=0;new MutationObserver(()=>window.dragTestPaints++).observe(document.querySelector('.page-stage > canvas'),{attributes:true,attributeFilter:['width','height']});});
     const move=async(locator,text=false,cancel=false)=>{
+      const resize=await locator.count() && await locator.getAttribute('data-original-resize');
+      if(!resize) await doc.keyboard.press('m');
       await locator.waitFor();const b=await locator.boundingBox();
       const x=b.x+b.width/2,y=text?b.y+2:b.y+b.height/2;
       await doc.mouse.move(x,y);await doc.mouse.down();await doc.mouse.move(x+40,y+24,{steps:12});
@@ -55,6 +57,8 @@ async function main() {
     };
     await move(doc.locator('[data-object-kind="shape"]'));
     await move(doc.locator('[data-object-kind="image"]'));
+    await doc.keyboard.press('v');
+    await doc.locator('[data-object-kind="image"]').click();
     await move(doc.locator('[data-original-resize="se"]'));
     const previews=await app.evaluate(()=>global.dragTestPreviews);
     await move(doc.locator('[data-object-kind="image"]'));
@@ -65,6 +69,7 @@ async function main() {
     assert.equal(await app.evaluate(()=>global.dragTestEdits),edits,'Escape cancels without a PDF edit');
     await doc.keyboard.press('Control+z');await doc.waitForFunction(()=>!document.querySelector('.overlay-toolbar button')?.disabled);
     await doc.keyboard.press('Control+Shift+z');
+    await doc.keyboard.press('v');
     const shape=doc.locator('[data-object-kind="shape"]');
     await shape.click();
     await doc.getByRole('button',{name:'Original object fill color',exact:true}).click();

@@ -52,9 +52,8 @@ function pageTextCharacters(pdfium, textPage) {
 }
 
 function restoreArabicLigatures(pdfium, textPage, text, characters) {
-  // Some PDFs map a lam-alef glyph to logical Unicode, but extraction reverses
-  // the characters inside that glyph along with the RTL line. Only correct a
-  // pair proven to share the same glyph origin AND bounds, never ordinary أل/ال.
+  // PDFium can reverse the Unicode expansion of a single glyph along with
+  // the RTL line. Never reverse adjacent letters with distinct origins.
   // PDFium can append a generated space to the object text without associating
   // that space with the text object in its character list.
   if (!characters || characters.map((item) => item.text).join('').trim() !== text.trim()) return text;
@@ -67,13 +66,31 @@ function restoreArabicLigatures(pdfium, textPage, text, characters) {
   };
   const result = characters.map((item) => item.text);
   try {
+    const letter = value => /^[\u0621-\u063a\u0641-\u064a\u0671]$/u.test(value);
+    const near = (a,b) => Math.abs(a - b) < .00001;
     for (let index = 0; index + 1 < characters.length; index++) {
-      if (!/^[\u0622\u0623\u0625\u0627\u0671]$/.test(result[index]) || result[index + 1] !== '\u0644') continue;
-      const first = geometry(characters[index].index), second = geometry(characters[index + 1].index);
-      if (!first || !second || first[3] <= first[2] || first[5] <= first[4] ||
-        !first.every((value, at) => Number.isFinite(value) && Math.abs(value - second[at]) < 0.00001)) continue;
-      [result[index], result[index + 1]] = [result[index + 1], result[index]];
-      index++;
+      if (!letter(result[index]) || !letter(result[index + 1])) continue;
+      const first = geometry(characters[index].index);
+      if (!first || first[3] <= first[2] || first[5] <= first[4]) continue;
+      let previous = first, end = index + 1;
+      while (end < characters.length && letter(result[end])) {
+        const next = geometry(characters[end].index);
+        if (!next || ![0,1,4,5].every(n => near(first[n], next[n]))) break;
+        // Some fonts share the full glyph bounds. Others partition the same
+        // glyph into contiguous slices from left to right, opposite Arabic.
+        const identical = near(previous[2], next[2]) && near(previous[3], next[3]);
+        const split = near(previous[3], next[2]) && next[3] > next[2];
+        if (!identical && !split) break;
+        previous = next;
+        end++;
+
+      }
+      if (end > index + 1) {
+        result.splice(index, end - index, ...result.slice(index, end).reverse());
+        // Keep each repaired character paired with the physical glyph slice.
+        characters.splice(index, end - index, ...characters.slice(index, end).reverse());
+        index = end - 1;
+      }
     }
     const leading = text.match(/^\s*/)[0], trailing = text.match(/\s*$/)[0];
     return leading + result.join('').trim() + trailing;
@@ -90,7 +107,7 @@ function objectText(pdfium, object, textPage, getCharacters = () => pageTextChar
   try {
     if (pdfium.FPDFTextObj_GetText(object, textPage, ptr, length) !== length) return '';
     const text = memory.UTF16ToString(ptr).replace(/\u200b/g, '');
-    return /[\u0622\u0623\u0625\u0627\u0671]\u0644/.test(text)
+    return /\p{Script=Arabic}{2}/u.test(text)
       ? restoreArabicLigatures(pdfium, textPage, text, getCharacters().get(object)) : text;
   } finally { memory.wasmExports.free(ptr); }
 }
@@ -170,6 +187,17 @@ function createFallbackText(pdfium, document, page, object, objectIndex, replace
   }
 }
 
+// Horizontal glyph spans in object-relative coordinates survive staged moves and zoom.
+function characterSpans(pdfium, textPage, chars, text, box, ptr) {
+  if (!chars || chars.map(c => c.text).join('').trim() !== text.trim()) return undefined;
+  const width = box[2] - box[0];
+  return chars.slice(chars.findIndex(c => c.text.trim()), chars.findLastIndex(c => c.text.trim()) + 1).map(({ index }) => {
+    if (!pdfium.FPDFText_GetCharBox(textPage, index, ptr, ptr + 8, ptr + 16, ptr + 24)) return null;
+    const [left, right] = [0, 8].map(offset => (pdfium.pdfium.getValue(ptr + offset, 'double') - box[0]) / width);
+    return Number.isFinite(left + right) && right > left ? [left, right] : null;
+  });
+}
+
 async function listOriginalText(rawBytes, pageIndex) {
   const pdfium = await engine();
   return withDocument(pdfium, rawBytes, (document) => {
@@ -197,7 +225,8 @@ async function listOriginalText(rawBytes, pageIndex) {
           const fontSize = pdfium.FPDFTextObj_GetFontSize(object, stylePtr + 24) ? memory.getValue(stylePtr + 24, 'float') : 12;
           const color = pdfium.FPDFPageObj_GetFillColor(object, stylePtr + 28, stylePtr + 32, stylePtr + 36, stylePtr + 40)
             ? [28, 32, 36, 40].map((offset) => memory.getValue(stylePtr + offset, 'i32')) : [0, 0, 0, 255];
-          found.push({ index, text, box, fontName: objectFontName(pdfium, object), matrix, fontSize, color });
+          const spans = characterSpans(pdfium, textPage, getCharacters().get(object), text, box, stylePtr);
+          found.push({ index, text, box, spans, fontName: objectFontName(pdfium, object), matrix, fontSize, color });
         }
       }
       return found;
@@ -443,20 +472,40 @@ async function embedShapedOverlays(rawBytes, placements, fallbackIndices) {
 }
 
 // Reuse the same Unicode/Arabic extraction as the editor during Word export.
-function conversionTextRuns(pdfium, textPage) {
+function conversionTextRuns(pdfium, textPage, forWord = false) {
   const characters = pageTextCharacters(pdfium, textPage);
+  const detachedMarks = forWord && [...characters.values()].some(chars =>
+    /^[\u064b-\u065f\u0670]+$/u.test(chars.map(c => c.text).join('').trim()));
   const memory = pdfium.pdfium, ptr = memory.wasmExports.malloc(48);
   try {
     return [...characters].flatMap(([object, chars]) => {
       const text = objectText(pdfium, object, textPage, () => characters).replace(/\u0000/g, '');
       if (!text.trim()) return [];
-      const boxes = chars.flatMap(char => {
+      const wordGlyphs = forWord && /\p{Script=Arabic}/u.test(text) && !/[\r\n]/.test(text) &&
+        chars.map(char => char.text).join('').trim() === text.trim() ? [] : null;
+      const offset = wordGlyphs ? chars.findIndex(char => char.text.trim()) : 0;
+      const boxes = chars.flatMap((char, index) => {
         if (!char.text.trim() || !pdfium.FPDFText_GetCharBox(textPage, char.index, ptr, ptr + 8, ptr + 16, ptr + 24)) return [];
         const [left, right, bottom, top] = [0, 8, 16, 24].map(offset => memory.getValue(ptr + offset, 'double'));
-        return [left, right, bottom, top].every(Number.isFinite) && right > left && top > bottom ? [[left, bottom, right, top]] : [];
+        if (![left, right, bottom, top].every(Number.isFinite) || right <= left || top <= bottom) return [];
+        const bounds = [left, bottom, right, top];
+        // Keep original PDF coordinates for visual checks of Arabic finals.
+        if (wordGlyphs && /[\u0621-\u063a\u0641-\u064a]/u.test(char.text) &&
+            !/[\p{L}\p{M}]/u.test(chars[index+1]?.text ?? '') &&
+            pdfium.FPDFText_GetCharOrigin(textPage, char.index, ptr, ptr + 8)) {
+          const x = memory.getValue(ptr, 'double'), baseline = memory.getValue(ptr + 8, 'double');
+          // A correctly expanded ligature already has two Unicode characters
+          // sharing one origin, even when their ink boxes were partitioned.
+          if (index > offset && pdfium.FPDFText_GetCharOrigin(textPage, chars[index-1].index, ptr, ptr + 8) &&
+              Math.abs(x - memory.getValue(ptr, 'double')) > .0001)
+            wordGlyphs.push({ index: index - offset, bounds, baseline });
+        }
+        return [bounds];
       });
       if (!boxes.length) return [];
-      const first = chars[0].index;
+      // PDFium may insert a leading space with an identity transform even if
+      // the rest of the run uses a scaled 1-point font. Measure a visible glyph.
+      const first = chars.find(char => char.text.trim()).index;
       const color = pdfium.FPDFText_GetFillColor(textPage, first, ptr, ptr + 4, ptr + 8, ptr + 12)
         ? [0, 4, 8].map(offset => Math.max(0, Math.min(255, memory.getValue(ptr + offset, 'i32')))) : [0, 0, 0];
       // Font size excludes the text transform. Some producers use 1-point
@@ -468,13 +517,15 @@ function conversionTextRuns(pdfium, textPage) {
       }
       const baseline = pdfium.FPDFText_GetCharOrigin(textPage, first, ptr, ptr + 8)
         ? [memory.getValue(ptr, 'double'), memory.getValue(ptr + 8, 'double')] : null;
-      return [{ object, text, font: objectFontName(pdfium, object), size, baseline,
+      const box = [Math.min(...boxes.map(box => box[0])), Math.min(...boxes.map(box => box[1])),
+        Math.max(...boxes.map(box => box[2])), Math.max(...boxes.map(box => box[3]))];
+      const spans = detachedMarks && /\p{Script=Arabic}/u.test(text) && box[2] > box[0]
+        ? characterSpans(pdfium, textPage, chars, text, box, ptr) : undefined;
+      return [{ object, text, font: objectFontName(pdfium, object), size, baseline, box, spans, wordGlyphs,
         bold: pdfium.FPDFText_GetFontWeight(textPage, first) >= 600,
-        color: color.map(value => value.toString(16).padStart(2, '0')).join(''),
-        box: [Math.min(...boxes.map(box => box[0])), Math.min(...boxes.map(box => box[1])),
-          Math.max(...boxes.map(box => box[2])), Math.max(...boxes.map(box => box[3]))] }];
+        color: color.map(value => value.toString(16).padStart(2, '0')).join('') }];
     });
   } finally { memory.wasmExports.free(ptr); }
 }
 
-module.exports = { listOriginalText, replaceOriginalText, moveOriginalText, embedShapedOverlays, conversionTextRuns, engine, withDocument, objectText };
+module.exports = { listOriginalText, replaceOriginalText, moveOriginalText, embedShapedOverlays, conversionTextRuns, pageTextCharacters, engine, withDocument, objectText };

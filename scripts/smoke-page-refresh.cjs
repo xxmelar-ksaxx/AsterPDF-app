@@ -33,7 +33,7 @@ async function main() {
     const sheet = window.locator('[data-page-number="4"]');
     await sheet.scrollIntoViewIfNeeded();
     const frame = (text) => sheet.locator(`svg[aria-label=${JSON.stringify(`Original text frame: ${text}`)}] .text-frame-interior`);
-    await frame('Page 4 text').click();
+    await frame('Page 4 text').dblclick();
     await window.waitForFunction(() => {
       const canvas = document.querySelector('[data-page-number="4"] .page-stage > canvas');
       return canvas?.width > 0 && getComputedStyle(canvas).display !== 'none';
@@ -49,7 +49,7 @@ async function main() {
     await frame('Page 4 text').waitFor();
     if (await sheet.locator('.page-stage > canvas').evaluate((canvas) => canvas.toDataURL()) !== originalBitmap)
       throw Error('Canceling an inline edit changed the page');
-    await frame('Page 4 text').click();
+    await frame('Page 4 text').dblclick();
     await window.evaluate(() => {
       const sheet = document.querySelector('[data-page-number="4"]');
       const canvas = sheet.querySelector('.page-stage > canvas');
@@ -76,7 +76,7 @@ async function main() {
       await editor.press('Enter');
       await frame(text).waitFor();
       await window.waitForFunction(() => window.refreshCheck.changed);
-      await frame(text).click();
+      await frame(text).dblclick();
       await window.evaluate(() => {
         window.refreshCheck.bitmap = document.querySelector('[data-page-number="4"] .page-stage > canvas').toDataURL();
         window.refreshCheck.changed = false;

@@ -51,7 +51,7 @@ async function main() {
     // A native request has no pointer click: the active inline editor must be
     // committed before asking whether to discard the current PDF changes.
     await window.getByRole('button', { name: 'Edit', exact: true }).click();
-    await window.locator('[aria-label="Original text frame: External open fixture"] .text-frame-interior').click();
+    await window.locator('[aria-label="Original text frame: External open fixture"] .text-frame-interior').dblclick();
     await window.getByRole('textbox', { name: 'Edit original PDF text', exact: true }).fill('Keep this edit');
     await launchAgain(third);
     await window.getByRole('alertdialog', { name: 'Discard unsaved changes?' }).waitFor();

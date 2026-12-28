@@ -13,6 +13,7 @@ declare global {
     aster: {
       getWorkspace(): Promise<WorkspaceState>;
       copyEditObjects(payload: ObjectClipboard & { bytes?: Uint8Array; selections: EditSelection[]; transforms: OriginalTransform[] }): Promise<void>;
+      copyText(text: string): Promise<void>;
       readEditClipboard(): Promise<{ objects?: ObjectClipboard; text?: string; image?: string }>;
       pasteNativeObjects(bytes: Uint8Array, fragment: Uint8Array, pageIndex: number, dx: number, dy: number): Promise<{ bytes: Uint8Array; indices: number[] }>;
       workspaceAction(action: 'home' | 'update' | 'new-tab' | 'new-window' | 'select' | 'close' | 'detach' | 'drag-start' | 'drag-move' | 'drag-end' | 'drop-index', id?: string, value?: number | boolean): void;
@@ -106,6 +107,7 @@ export interface UpdateStatus {
 }
 
 export interface OriginalPdfText {
+  spans?: ([number, number] | null)[];
   index: number;
   text: string;
   box: number[];
@@ -143,5 +145,5 @@ export interface RecentPdf {
 
 export type OriginalTransform = { pageIndex: number; index: number; matrix: number[]; text?: string; deleted?: boolean; fill?: number[]; stroke?: number[] };
 
-export type EditSelection = { kind: 'overlay'; id: string; pageId: string } | { kind: 'native'; pageId: string; pageIndex: number; index: number; box: number[]; text?: string };
+export type EditSelection = { frameId?: string } & ({ kind: 'overlay'; id: string; pageId: string } | { kind: 'native'; pageId: string; pageIndex: number; index: number; box: number[]; text?: string });
 export type ObjectClipboard = { overlays: import('./pdf/overlays').OverlayObject[]; fragment?: Uint8Array; videos: { id: string; bytes: Uint8Array }[] };

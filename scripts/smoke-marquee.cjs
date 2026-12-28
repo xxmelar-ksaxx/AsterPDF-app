@@ -51,9 +51,11 @@ async function main(){
  await sweep([370,325],[20,60]);assert.equal(await doc.locator('.selection-count').innerText(),'3 selected');
  assert.equal(await doc.locator('.original-text-frames .text-frame.selected').count(),1);
  const object=doc.locator('[data-original-object]').first(),before=await object.boundingBox();
+ await doc.keyboard.press("m");
  await doc.mouse.move(before.x+20,before.y+20);await doc.mouse.down();await doc.mouse.move(before.x+60,before.y+40,{steps:8});await doc.mouse.up();
  await poll(async()=>Math.abs((await object.boundingBox()).x-before.x-40)<1);
  await doc.locator('.edit-selection-frame').waitFor();
+ await doc.keyboard.press('v');
  await doc.getByRole('button',{name:'Copy selected objects',exact:true}).click();await doc.keyboard.press('Control+v');
  await poll(async()=>await doc.locator('[data-original-object]').count()===4&&await doc.locator('.original-text-frames').count()===2);
  assert.equal(await doc.locator('.selection-count').innerText(),'3 selected');
